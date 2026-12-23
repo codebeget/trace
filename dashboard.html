@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trace · Run analytics</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#17171a;--sub:#55555e;--line:#dfdfe3;--soft:#f4f4f6;--wine:#923451;--teal:#326d64;--error:#b51e24}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000;--ink:#f4f4f1;--sub:#b2b2bb;--line:#303034;--soft:#18181c;--wine:#f5a0b9;--teal:#8fceb9;--error:#ff8985}}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:0 clamp(18px,4vw,68px) 28px;max-width:1580px;color:var(--ink);background:var(--bg);font:14px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+h1,h2,p,dl,dd{margin:0}
+h1,h2,b,strong,button,th,dd{font-weight:600}
+h1{font-size:clamp(24px,2vw,30px);letter-spacing:-.035em}
+h2{font-size:17px;letter-spacing:-.02em}
+small,dt,th,.muted{font-size:13px;color:var(--sub)}
+button,select{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:7px 11px;background:var(--bg)}
+select,#refresh{border-color:#85858e}
+button:hover,select:hover,tr:hover{background:var(--soft)}
+:focus-visible{outline:2px solid var(--wine);outline-offset:2px}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.push{margin-left:auto}
+header{min-height:64px;border-bottom:1px solid var(--line)}
+header b{font-size:22px;letter-spacing:-.05em}
+header svg{color:var(--wine)}
+.toolbar{margin:22px 0 16px;gap:8px}
+#pair{max-width:min(440px,100%)}
+#comparison{margin-top:10px;overflow:auto}
+#comparison .row{margin-bottom:12px;gap:8px 20px}
+#comparison strong{font-size:clamp(19px,1.65vw,26px);letter-spacing:-.035em}
+#comparison :is(th,td):not(:first-child){text-align:right}
+#comparison tr{cursor:auto}
+#comparison td{font-size:14px;padding-block:10px}
+#comparison td i{display:block;margin:4px 0 0 auto;height:3px;border-radius:2px;background:var(--sub)}
+#comparison tbody tr.target i{background:var(--wine)}
+#comparison tbody tr.target th{color:var(--wine)}
+#comparison tbody tr.control th{color:var(--ink)}
+#comparison .options{gap:8px}
+#comparison select{font-size:13px;padding:5px}
+#comparison tfoot small{display:block;font-weight:400}
+#comparison a{color:var(--teal)}
+#comparison .rates{margin-top:8px}
+#comparison tbody tr th{background:none;position:static}
+#comparison tfoot td{font-size:13px;font-weight:600}
+#comparison p{overflow-wrap:anywhere}
+#comparison h2{margin:20px 0 6px}
+#comparison .timing td{font-variant-numeric:tabular-nums}
+#comparison .timing+p{margin-top:10px;max-width:110ch}
+#notice{padding:28px 0;color:var(--sub)}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);padding:18px 0;border-block:1px solid var(--line)}
+#stats>div+div{border-left:1px solid var(--line);padding-left:clamp(16px,2vw,32px)}
+#stats dt{font-weight:500}
+#stats dd{font-size:clamp(26px,2.45vw,38px);letter-spacing:-.04em;line-height:1.35}
+#stats dd span{font-size:15px;letter-spacing:0;color:var(--sub);font-weight:500}
+.positive{color:var(--teal)}
+.failure{color:var(--error)}
+.grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(330px,1fr);gap:18px 26px;margin-top:20px}
+.chart,.budget{padding-bottom:18px;border-bottom:1px solid var(--line)}
+.key::before{content:"";display:inline-block;width:9px;height:9px;margin-right:5px;background:var(--teal);border-radius:2px}
+.key.query::before{background:var(--wine)}
+.key.failed::before{background:var(--error)}
+#inspect{min-height:22px;margin:8px 0}
+#plot{display:flex;align-items:stretch;height:142px;border-block:1px solid var(--line);background:repeating-linear-gradient(to top,transparent 0 34px,var(--soft) 34px 35px)}
+#plot button{position:relative;flex:1;padding:0;border:0;display:flex;flex-direction:column-reverse;align-items:center;justify-content:flex-start;background:transparent;border-radius:0}
+#plot button:hover,#plot button[aria-pressed=true]{background:var(--soft)}
+#plot button[aria-pressed=true]::after{content:"";position:absolute;bottom:-3px;background:var(--ink);height:2px;width:84%;max-width:36px}
+#plot i{width:76%;max-width:30px;background:var(--teal)}
+#plot i:last-child{background:var(--wine);border-radius:3px 3px 0 0}
+#plot .failure i{background:var(--error)}
+#axis{margin-top:6px}
+.track{height:7px;background:var(--soft);border-radius:4px;overflow:hidden;margin:4px 0 9px}
+.track i{display:block;background:var(--teal);height:100%}
+.track:nth-of-type(2) i{background:var(--sub)}
+#tokens>div{margin-top:10px}
+.count{display:flex;justify-content:space-between;gap:8px}
+.scroll{margin-top:10px;max-height:365px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap;text-align:right}
+th,td{padding:9px 7px;border-bottom:1px solid var(--line)}
+th{background:var(--soft);font-weight:500;position:sticky;top:0}
+:is(th,td):nth-child(-n+3){text-align:left}
+tbody tr{cursor:pointer}
+tr.selected{box-shadow:inset 3px 0 var(--wine);background:color-mix(in srgb,var(--wine) 8%,var(--bg))}
+td button{background:none;padding:2px 5px;border:0;color:var(--wine);font-weight:600;min-width:30px;min-height:25px}
+aside dl{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:8px 14px;margin-top:12px}
+aside dd{text-align:right}
+@media(max-width:1000px){.grid{grid-template-columns:1fr}#stats{grid-template-columns:1fr 1fr;row-gap:14px}#stats>div:nth-child(3){border:0;padding-left:0}}
+</style>
+<header class="row">
+  <svg aria-hidden="true" width="30" height="30" viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 5v20m0-4c0-11 17-3 17-15M6 14c0 11 17 2 17 11"/><g fill="var(--bg)"><circle cx="6" cy="5" r="3"/><circle cx="6" cy="25" r="3"/><circle cx="23" cy="5" r="3"/><circle cx="23" cy="25" r="3"/></g></svg>
+  <b>Trace</b><small id="cpu"></small>
+  <small class="push" id="updated" role="status"></small><button id="refresh">↻ Refresh</button>
+</header>
+<main>
+  <div class="row toolbar">
+    <h1>Task comparison</h1>
+    <small id="benchmark"></small>
+    <select class="push" id="pair" aria-label="Measured task pair" hidden></select>
+  </div>
+  <section id="comparison" aria-label="Whole task with and without Trace" aria-live="polite" hidden></section>
+  <div class="row toolbar">
+    <h2>Trace queries</h2>
+    <select class="push" id="source" aria-label="Run source"><option value="">All sources</option></select>
+    <select id="mode" aria-label="Query type"><option value="">All queries</option></select>
+    <select id="range" aria-label="Period"><option value="0">All retained</option><option value="24">Last 24 hours</option><option value="1">Last hour</option></select>
+  </div>
+  <p id="notice" role="status">Reading local runs…</p>
+  <div id="results" hidden>
+    <dl id="stats"></dl>
+    <div class="grid">
+      <section class="chart">
+        <div class="row"><h2>Query latency</h2><small class="push key">Scan</small><small class="key query">Lookup</small><small id="failed" class="key failed">Failed</small></div>
+        <p class="muted" id="inspect"></p>
+        <div id="plot" role="group" aria-label="Recent queries, oldest first. Select a bar to inspect a run."></div>
+        <div id="axis" class="row muted"></div>
+      </section>
+      <section class="budget"><h2>Token accounting</h2><div id="tokens"></div></section>
+      <section>
+        <div class="row"><h2>Run history</h2><small id="count" class="push"></small></div>
+        <div class="scroll"><table><thead><tr><th>Run</th><th>Local time</th><th>Query</th><th>Files</th><th>Reused</th><th>Hints</th><th>Time</th></tr></thead><tbody id="history"></tbody></table></div>
+      </section>
+      <aside id="detail" aria-live="polite"></aside>
+    </div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const safe = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const num = value => Number.isFinite(value) ? value.toLocaleString('en-US',{maximumFractionDigits:1}) : '—'
+const sum = (rows,key) => rows.reduce((s,r)=>s+(r[key]??0),0)
+const clock = ms => new Date(ms).toLocaleTimeString('en-GB')
+const stamp = r => new Date(r.at).toLocaleDateString('en-GB',{day:'numeric',month:'short'})+' · '+clock(r.at)
+const pct = (n,d) => d ? num(100*n/d)+'%' : '—'
+const comparable = r => r.mode==='prompt' && r.hints>0 && Number.isFinite(r.contextBytes) && Number.isFinite(r.baselineBytes)
+const paired = r => Number.isFinite(r.pairedBaseline) && Number.isFinite(r.pairedInput)
+const assessed = r => r.mode==='prompt' && r.changed>0 && r.hints>0 && Number.isFinite(r.hits)
+const partial = r => r.source==='codex' && r.mode==='prompt' && (r.changed==null || !r.requests || r.measured!==r.requests)
+const delta = (rows,key1,key2) => sum(rows,key1)-sum(rows,key2)
+let runs=[], shown=[], bars=[], selected, comparisons=[]
+
+function taskPairs(pairs) {
+  const groups=new Map()
+  for(const p of pairs) {
+    const key=JSON.stringify([p.task,p.snapshot,p.rateCard,p.treatment,p.controls?.map(c=>c.name)])
+    if(!groups.has(key)) groups.set(key,[])
+    groups.get(key).push(p)
+  }
+  const totals=(rows,keys)=>Object.fromEntries(keys.filter(k=>rows.every(r=>Number.isFinite(r[k]))).map(k=>[k,sum(rows,k)]))
+  return [...groups.values()].flatMap(matches=>{
+    if(matches.length<2) return matches
+    const combine=runs=>{
+      const details=runs.map(r=>r.timing)
+      return {...totals(runs,['ms','input','cached','output']),passed:runs.every(r=>r.passed),
+        checks:runs.filter(r=>r.passed).length, attempts:runs.length,
+        first:runs.every(r=>r.first)?totals(runs.map(r=>r.first),['input','cached']):undefined,
+        requests:sum(runs,'requests'),
+        tools:runs.every(r=>Number.isFinite(r.tools))?sum(runs,'tools'):undefined,
+        timing:details.every(Boolean)?totals(details,Object.keys(details[0])):undefined}
+    }
+    const controls=matches[0].controls?.map(({name},i)=>({name,run:combine(matches.map(p=>p.controls[i].run))}))
+    return [{...matches[0],model:matches.length+' matched pairs · totals',aggregate:matches,controls,
+      without:combine(matches.map(p=>p.without)),with:combine(matches.map(p=>p.with))},...matches]
+  })
+}
+
+function inputBreakdown(a,b,baseline,label) {
+  if(!a.first||!b.first) return ''
+  const row=(name,r)=>{
+    const start=r.first.input-r.first.cached, later=r.input-r.cached-start
+    return `<tr><th scope="row">${name}</th><td>${num(r.requests)}</td><td>${num(r.first.input)}</td>
+      <td>${num(r.first.cached)} · ${pct(r.first.cached,r.first.input)}</td><td>${num(start)}</td>
+      <td>${num(later)}</td><td>${num(start+later)}</td></tr>`
+  }
+  return `<h2>Where uncached input came from</h2>
+    <table class="timing"><thead><tr><th>Run</th><th>Requests</th><th>First input</th><th>First cached</th>
+    <th>First uncached</th><th>Later uncached</th><th>Total uncached</th></tr></thead>
+    <tbody>${row(baseline,a)}${row(label,b)}</tbody></table>
+    <p class="muted">The first request includes instructions, tools, prompt and any hints. Later requests include source reads and any repeated input the cache missed.</p>`
+}
+
+function timing(a,b,baseline,label) {
+  if(!a.timing||!b.timing) return ''
+  const seconds=ms=>(ms/1000).toFixed(2)+' s'
+  const split=[a,b].every(r=>Number.isFinite(r.timing.firstTokenMs)&&Number.isFinite(r.timing.streamingMs))
+  const tools=t=>t.toolMs-t.overlapMs
+  const wait=({ms,timing:t})=>ms-t.clientMs-tools(t)-t.hookMs
+  const row=(name,r)=>{
+    const {hookMs,clientMs,queryMs,readBytes}=r.timing, rest=wait(r)
+    return `<tr><th scope="row">${name}</th><td>${seconds(rest)} · ${pct(rest,r.ms)}</td><td>${seconds(clientMs)}</td>
+      <td>${num(tools(r.timing))} ms</td><td>${num(hookMs)} ms</td><td>${num(queryMs)} ms</td>
+      <td>${num(readBytes/1024)} KiB</td><td>${pct(r.cached,r.input)}</td></tr>`
+  }
+  const breakdown=(name,r,role)=>{
+    const {firstTokenMs,streamingMs}=r.timing, gaps=wait(r)-firstTokenMs-streamingMs
+    const part=ms=>`<td>${num(ms)} ms · ${pct(ms,r.ms)}<i style="width:${100*ms/(r.ms||1)}%"></i></td>`
+    return `<tr class="${role}"><th scope="row">${name}</th>${part(firstTokenMs)}${part(streamingMs)}${part(gaps)}</tr>`
+  }
+  return inputBreakdown(a,b,baseline,label)+`<h2>Where the time went</h2><table class="timing"><thead><tr><th>Run</th><th>Model, network &amp; client</th><th>Start &amp; exit</th>
+    <th>Tool time</th><th>Hooks</th><th>Of which lookup</th><th>Command output</th><th>Input cached</th></tr></thead>
+    <tbody>${row(baseline,a)}${row(label,b)}</tbody></table>
+    <p class="muted">Tool time excludes overlap with hooks. Hook time includes measurement in the control runs. Command output includes skill reads.${split?'':' Model, network and client waits are measured together.'}</p>`+
+    (split?`<h2>Model, network &amp; client totals</h2>
+    <table class="timing"><thead><tr><th>Run</th><th>Time to first token</th><th>Streaming</th><th>Client gaps</th></tr></thead>
+    <tbody>${breakdown(baseline,a,'control')}${breakdown(label,b,'target')}</tbody></table>
+    <p class="muted">Totals across requests show each share of elapsed time. Time to first token includes server and network delays. Streaming includes transfer. Client gaps are the remaining unattributed time.</p>`:'')
+}
+
+const variants=p=>[{name:'Without Trace',run:p.without},...(p.controls??[]),{name:p.treatment??'With Trace',run:p.with}]
+function compare(base=0,target) {
+  const box=$('comparison'), pair=comparisons[$('pair').selectedIndex]
+  box.hidden=false
+  if(!pair){
+    $('benchmark').textContent=''
+    box.innerHTML='<p class="muted">No matched tasks yet. Run the same task with and without Trace to compare elapsed time and model tokens.</p>'
+    return
+  }
+  const rows=variants(pair)
+  target??=rows.length-1
+  const a=rows[base].run, b=rows[target].run, valid=a.passed && b.passed
+  const wins=get=>pair.aggregate.filter(p=>get(variants(p)[target].run)<get(variants(p)[base].run)).length
+  const medianFresh=index=>{
+    const sorted=pair.aggregate.map(p=>fresh(variants(p)[index].run)).sort((x,y)=>x-y)
+    return num((sorted[Math.floor((sorted.length-1)/2)]+sorted[Math.floor(sorted.length/2)])/2)
+  }
+  const select=(id,index,other)=>`<select id="${id}" aria-label="${id}">${rows.map(({name},i)=>
+    `<option value="${i}" ${i===index?'selected':i===other?'disabled':''}>${safe(name)}</option>`).join('')}</select>`
+  const priced=pair.rateCard==='gpt-6.3-astra-standard'
+  const fresh=r=>r.input-r.cached
+  const rate=(r,input,cached,output)=>(fresh(r)*input+r.cached*cached+r.output*output)/1e6
+  const usd=r=>rate(r,8,0.4,40), dollars=n=>'$'+n.toFixed(4)
+  $('benchmark').textContent=[pair.model,stamp(pair),String(pair.snapshot).slice(0,12)].join(' · ')
+  const duration=ms=>ms<1000?num(ms)+' ms':(ms/1000).toFixed(2)+' s'
+  const total=r=>r.input+r.output
+  const fields=[['Elapsed',r=>r.ms,duration],['Uncached',fresh,num],['Cached',r=>r.cached,num],['Input',r=>r.input,num],
+    ['Output',r=>r.output,num],['Total tokens',total,num]]
+  if(Number.isFinite(a.tools)&&Number.isFinite(b.tools)) fields.push(['Tool calls',r=>r.tools,num])
+  if(priced) fields.push(['Est. credits',r=>rate(r,200,10,1000),n=>n.toFixed(2)],['Est. USD',usd,dollars])
+  const metric=(change,less,more,format)=>`<strong class="${change<0?'positive':change>0?'failure':''}">${change?format(Math.abs(change))+' '+(change>0?more:less):format===duration?'Same time':format===dollars?'Same est. cost':'Same token count'}</strong>`
+  const condition=({name,run:r},i)=>`<tr class="${i===base?'control':i===target?'target':''}"><th scope="row">${safe(name)}</th>`+fields.map(([,get,format])=>
+    `<td>${format(get(r))}<i style="width:${100*get(r)/(Math.max(...rows.map(row=>get(row.run)))||1)}%"></i></td>`).join('')+
+    `<td class="${r.passed?'positive':'failure'}">${r.attempts?r.checks+' / '+r.attempts:r.passed?'Passed':'Failed'}</td></tr>`
+  const change=([,get,format])=>{
+    const d=get(b)-get(a), sign=d>0?'+':d<0?'−':''
+    return `<td>${sign}${format(Math.abs(d))} <small>${get(a)?'('+sign+pct(Math.abs(d),get(a))+')':'—'}</small></td>`
+  }
+  box.innerHTML=`<div class="row options">${rows.length>2?'Compare '+select('Variant',target,base)+' against '+select('Baseline',base,target):safe(pair.task)}<small class="push">Codex CLI totals · input includes cached tokens</small></div>`+
+    (valid?`<div class="row">${metric(b.ms-a.ms,'faster','slower',duration)}${metric(fresh(b)-fresh(a),'fewer uncached tokens','more uncached tokens',num)}${priced?metric(usd(b)-usd(a),'less (est.)','more (est.)',dollars):metric(total(b)-total(a),'fewer tokens','more tokens',num)}</div>`+
+      (pair.aggregate?`<div class="row muted">Faster in ${wins(r=>r.ms)}/${pair.aggregate.length} pairs · Fewer uncached tokens in ${wins(fresh)}/${pair.aggregate.length} · Median uncached per run ${medianFresh(base)} → ${medianFresh(target)}</div>`:''):
+    '<p class="failure">Checks failed. These runs are not comparable.</p>')+
+    `<table aria-label="Measured task results"><thead><tr><th>Run</th>${fields.map(([label])=>'<th>'+label+'</th>').join('')}<th>Checks</th></tr></thead>
+    <tbody>${rows.map(condition).join('')}</tbody>
+    ${valid?'<tfoot><tr><th scope="row">Change</th>'+fields.map(change).join('')+'<td>'+(rows.every(r=>r.run.passed)?'All passed':'Pair passed')+'</td></tr></tfoot>':''}</table>` +
+    (priced?`<p class="muted rates">GPT-6.3 Astra Standard per million uncached, cached and output tokens ·
+      <a rel="noreferrer" href="https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business">200 / 10 / 1,000 credits</a> ·
+      <a rel="noreferrer" href="https://help.openai.com/en/articles/20001415-chatgpt-rate-card-for-enterprise-usd-pricing">Enterprise equivalent $8 / $0.40 / $40</a>. Actual billing depends on your plan.</p>`:'') + timing(a,b,safe(rows[base].name),safe(rows[target].name))
+}
+
+function summary() {
+  const ok=shown.filter(r=>r.ok), times=ok.map(r=>r.ms).sort((a,b)=>a-b)
+  const n=times.length, median=(times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2
+  const predictions=ok.filter(assessed), hits=predictions.filter(r=>r.hits>0).length
+  const prompts=ok.filter(comparable), estimate=key=>prompts.reduce((n,r)=>n+Math.ceil(r[key]/4),0)
+  const before=estimate('baselineBytes'), after=estimate('contextBytes')
+  const metric=(name,value,note,unit='')=>`<div><dt>${name}</dt><dd>${value} <span>${unit}</span></dd><small>${note}</small></div>`
+  $('stats').innerHTML=
+    metric('Median latency',num(median),n?'P95 · '+num(times[Math.ceil(n*.95)-1])+' ms':'No successful runs','ms')+
+    metric('Index reuse',pct(sum(ok,'reused'),sum(ok,'total')),num(sum(ok,'indexed'))+' files indexed')+
+    metric('Prediction hit rate',pct(hits,predictions.length),predictions.length?hits+' of '+predictions.length+' edited turns with hints':'Awaiting edits with suggestions')+
+    metric('Est. shortlist reduction',prompts.length?num(before-after):'—',prompts.length?'vs full path list · '+prompts.length+(prompts.length===1?' prompt':' prompts'):'No comparable hints','tokens')
+  const measured=shown.filter(r=>r.measured>0), pairs=shown.filter(paired)
+  const line=(label,value)=>`<div class="count"><span class="muted">${label}</span><b>${value}</b></div>`
+  const bar=(label,count)=>line(label,num(count))+`<div class="track"><i style="width:${count*100/Math.max(before,after,1)}%"></i></div>`
+  $('tokens').innerHTML=`<div>${prompts.length?bar('All file paths · est.',before)+bar('Trace hints · est.',after):'<small>Run a prompt query to compare hints with the full path list.</small>'}
+    <small>Shortlist vs path list · 4 bytes ≈ 1 token</small></div>
+    <div>${line('Requests with usage',sum(shown,'requests')?sum(measured,'measured')+' / '+sum(shown,'requests'):'Awaiting data')}
+    ${line('Hook input / output'+(shown.some(partial)?' · partial':''),measured.length?num(sum(measured,'input'))+' / '+num(sum(measured,'output')):'—')}
+    ${line('Paired savings · reported',pairs.length?num(delta(pairs,'pairedBaseline','pairedInput'))+' · '+pairs.length+(pairs.length===1?' pair':' pairs'):'No paired runs')}</div>`
+}
+
+function inspect(r) {
+  if(!r) return
+  $('inspect').textContent=`#${r.id}  ·  ${r.mode}  ·  ${stamp(r)}  ·  ${num(r.ms)} ms`+
+    (r.ok?`  (${num(r.scanMs)} scan + ${num(r.ms-r.scanMs)} lookup)`:'  ·  Failed')
+}
+function select(r,scroll=false) {
+  selected=r.id
+  for(const button of $('plot').children) button.setAttribute('aria-pressed',button.value===String(selected))
+  $('history').querySelector('.selected')?.classList.remove('selected')
+  const row=$('run'+selected)
+  row.classList.add('selected')
+  if(scroll) {
+    const box=row.closest('.scroll')
+    box.scrollTop+=row.getBoundingClientRect().top-box.getBoundingClientRect().top-box.clientHeight/2
+  }
+  inspect(r)
+  const field=(label,value)=>`<dt>${label}</dt><dd>${safe(value)}</dd>`
+  $('detail').innerHTML=`<div class="row"><h2>Run #${r.id}</h2><small>${safe(r.source??'')} · ${safe(r.mode)}</small>
+    <b class="push ${r.ok?'positive':'failure'}">${r.ok?'Lookup OK':'Failed'}</b></div><dl>`+
+    field('Snapshot',r.snapshot??'—')+field('Files / links',num(r.total)+' / '+num(r.edges))+
+    field('Scanned / total time',num(r.scanMs)+' / '+num(r.ms)+' ms')+field('Matches',num(r.matches))+
+    field('Index reuse',num(r.reused)+' of '+num(r.total))+
+    field('Bytes scanned',num(r.bytes))+
+    (r.mode==='prompt'?field('Suggestions',num(r.hints)):'')+
+    (r.changed!=null?field('Suggested / total edits',num(r.hits)+' / '+num(r.changed)):'')+
+    (comparable(r)?field('Shortlist / full list · bytes',num(r.contextBytes)+' / '+num(r.baselineBytes)):'')+
+    (partial(r)?field('Hook coverage',r.changed==null?'Partial · no final snapshot':'Partial · missing usage'):'')+
+    (r.requests?field('Requests with usage',(r.measured??0)+' of '+r.requests):'')+
+    (r.first?field('First uncached',num(r.first.input-r.first.cached)):'')+
+    (r.measured?field('Input / cached / output',[r.input,r.cached,r.output].map(num).join(' / ')):'')+
+    (paired(r)?field('Paired input without / with Trace',num(r.pairedBaseline)+' / '+num(r.pairedInput)):'')+'</dl>'
+}
+
+function render() {
+  const hours=Number($('range').value), since=Date.now()-hours*3600000
+  shown=runs.filter(r=>(!hours||r.at>=since)&&(!$('source').value||r.source===$('source').value)&&(!$('mode').value||r.mode===$('mode').value))
+  $('notice').hidden=!!shown.length
+  $('results').hidden=!shown.length
+  if(!shown.length) {
+    $('notice').textContent=runs.length?'No runs match these filters. Try a longer period or another query.':'No runs yet. Run node trace/run.mjs . --map in this repository, then refresh.'
+    return
+  }
+  summary()
+  bars=shown.slice(0,30).reverse()
+  const peak=Math.max(...bars.map(r=>r.ms))
+  $('failed').hidden=bars.every(r=>r.ok)
+  $('plot').innerHTML=bars.map(r=>`<button value="${r.id}" class="${r.ok?'':'failure'}" aria-label="Run ${r.id}, ${num(r.ms)} ms${r.ok?'':', failed'}">
+    <i style="height:${100*r.scanMs/(peak||1)}%"></i><i style="height:${100*(r.ms-r.scanMs)/(peak||1)}%"></i></button>`).join('')
+  $('axis').innerHTML=`<span>${stamp(bars[0])}</span><span class="push">Latest ${bars.length} · Peak ${num(peak)} ms</span>`
+  $('count').textContent=shown.length+' of '+runs.length+' runs · '+shown.filter(r=>!r.ok).length+' failed'
+  $('history').innerHTML=shown.map(r=>`<tr id="run${r.id}"><td><button aria-label="Inspect run ${r.id}">#${r.id}</button></td><td>${stamp(r)}</td><td>${safe(r.mode)}${partial(r)?' · partial':''}</td>
+    <td>${num(r.total)}</td><td>${pct(r.reused,r.total)}</td><td>${num(r.hints)}</td><td>${r.ok?num(r.ms)+' ms':'<b class="failure">Failed</b>'}</td></tr>`).join('')
+  select(shown.find(r=>r.id===selected)??shown[0])
+}
+async function refresh() {
+  $('refresh').disabled=true
+  try {
+    const response=await fetch('/api/runs',{cache:'no-store'})
+    if(!response.ok) throw Error()
+    const data=await response.json()
+    runs=data.runs.filter(r=>Number.isSafeInteger(r.id)&&Number.isFinite(r.at))
+    const picker=$('pair'), prior=picker.selectedIndex>0?picker.value:null
+    comparisons=taskPairs(data.comparisons??[])
+    picker.replaceChildren(...comparisons.map(p=>p.aggregate?new Option(p.task+' · '+p.model,'aggregate-'+p.task+'-'+p.snapshot):
+      new Option(stamp(p)+' · '+p.model+' · '+p.task,p.at+'-'+p.snapshot)))
+    if(prior && [...picker.options].some(o=>o.value===prior)) picker.value=prior
+    picker.hidden=comparisons.length<2
+    compare()
+    $('cpu').textContent='Local · '+data.cpu
+    for(const key of ['source','mode']) {
+      const menu=$(key), previous=menu.value
+      menu.length=1
+      for(const value of new Set(runs.map(r=>r[key]).filter(Boolean))) menu.add(new Option(value,value))
+      menu.value=previous
+      if(menu.selectedIndex<0) menu.selectedIndex=0
+    }
+    render()
+    $('updated').textContent='Updated '+clock(Date.now())
+  } catch {
+    $('comparison').hidden=$('pair').hidden=true
+    $('benchmark').textContent=''
+    $('notice').hidden=false
+    $('results').hidden=true
+    $('notice').textContent='Could not read local runs. Check the Trace server and refresh.'
+  } finally { $('refresh').disabled=false }
+}
+for(const menu of document.querySelectorAll('select:not(#pair)')) menu.onchange=()=>{selected=null;render()}
+$('pair').onchange=()=>compare()
+$('comparison').onchange=e=>{
+  compare(Number($('Baseline').value),Number($('Variant').value))
+  $(e.target.id).focus()
+}
+$('history').onclick=e=>{const row=e.target.closest('tr');if(row) select(shown[row.sectionRowIndex])}
+const barFor=e=>bars.find(r=>String(r.id)===e.target.closest('button')?.value)
+$('plot').onmouseover=$('plot').onfocusin=e=>{const r=barFor(e);if(r) inspect(r)}
+$('plot').onmouseleave=$('plot').onfocusout=()=>inspect(shown.find(r=>r.id===selected))
+$('plot').onclick=e=>{const r=barFor(e);if(r) select(r,true)}
+$('refresh').onclick=refresh
+refresh()
+</script>
+</html>

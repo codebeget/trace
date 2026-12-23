@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { trace, stats, endTurn, recordComparison, recordUsage } from "./index.ts";
+import { directory } from "./store.ts";
+import { comparisons, recordBenchmark } from "./metrics.ts";
+
+const base = mkdtempSync(join(tmpdir(), "trace-test-"));
+process.env.TRACE_CACHE_DIR = base;
+after(() => rmSync(base, {recursive: true, force: true}));
+
+function setup() {
+  const repo = realpathSync(mkdtempSync(join(base, "repo-")));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args]);
+  const put = (path: string, text: string) => {
+    mkdirSync(dirname(join(repo, path)), {recursive: true});
+    writeFileSync(join(repo, path), text);
+  };
+  git("init", "-q");
+  return {repo, git, put};
+}
+
+test("cycles, imports, browser registrations and tests produce the same context after reuse or a cache break", () => {
+  const {repo, git, put} = setup();
+  put("entry.html", '<script src="/app.js?v=7"></script>');
+  put("app.js", 'window.C4EViews.draw(); require("./model"); // require("./bogus")');
+  put("view.js", "(window.C4EViews ||= {}).draw = render;");
+  put("model.ts", 'import "./app.js";\nexport function calculateCapacity() {}');
+  put("model.test.mjs", 'createRequire(import.meta.url)("./model.js"); window.C4EViews = {}');
+  put("bogus.ts", 'const example = "window.C4EViews = {}";');
+  git("add", ".");
+  git("commit", "-qm", "Refine capacity");
+  const query = {prompt: "calculate capacity"};
+  const first = trace(repo, query), again = trace(repo, query);
+  assert.equal(first.metrics.indexed, 6);
+  assert.equal(again.metrics.reused, 6);
+  assert.deepEqual({...again, metrics: null}, {...first, metrics: null});
+  assert.equal(first.files[0]?.path, "model.ts");
+  const app = trace(repo, {file: "./app.js"});
+  assert.deepEqual(trace(repo, {symbol: "C4EViews"}).files.map(r=>r.path), ["view.js"]);
+  assert.deepEqual(app.related.map(f => f.path).sort(), ["entry.html", "model.ts", "view.js"]);
+  assert.equal(app.tests[0]?.path, "model.test.mjs");
+  assert.deepEqual(trace(repo, {symbol: "calculateCapacity"}).files, [{path:"model.ts", line:2, why:"definition"}]);
+  const dir = directory(repo);
+  writeFileSync(join(dir, readdirSync(dir).find(f => f.endsWith(".bin"))!), "broken");
+  const rebuilt = trace(repo, query);
+  assert.equal(rebuilt.metrics.indexed, 6);
+  assert.deepEqual({...rebuilt, metrics: null}, {...first, metrics: null});
+  put(".gitignore", "model.ts\n");
+  assert.ok(!trace(repo, query).files.some(f => f.path === "model.ts"));
+  put(".gitignore", "");
+  assert.deepEqual(trace(repo, query).files, first.files);
+});
+
+test("same-size edits, untracked files, staged and unstaged deletions, and renames refresh unchanged consumers", () => {
+  const {repo, git, put} = setup();
+  put("a.ts", 'export const alpha = "x"');
+  put("b.ts", 'import "./a"');
+  assert.equal(trace(repo, {changes:true}).files.length, 2);
+  git("add", ".");
+  git("commit", "-qm", "first");
+  const start = trace(repo, {map:true});
+  put("a.ts", 'export const alpha = "y"');
+  const edited = trace(repo, {changes:true});
+  assert.notEqual(edited.hash, start.hash);
+  assert.deepEqual([edited.metrics.indexed, edited.metrics.reused], [1,1]);
+  renameSync(join(repo,"a.ts"), join(repo,"moved.ts"));
+  for (const staged of [false,true]) {
+    if (staged) git("add", "-A");
+    const changes = trace(repo, {changes:true});
+    assert.deepEqual(changes.files.map(f => f.path), ["a.ts","moved.ts"]);
+    assert.equal(changes.related[0]?.path, "b.ts");
+    assert.equal(trace(repo, {map:true}).metrics.edges, 0);
+  }
+  put("a/index.ts", "export {}");
+  assert.equal(trace(repo, {file:"b.ts"}).related[0]?.path, "a/index.ts");
+});
+
+test("ignored, generated, credential and symlink files stay out, and analytics store no prompt, source or path", () => {
+  const {repo, put, git} = setup();
+  put("credentials.ts", "SENSITIVE");
+  git("add", ".");
+  git("commit", "-qm", "personalsecretmarker");
+  put(".gitignore", "ignore.ts\n");
+  for (const file of ["ignore.ts", "dist/a.js", "secrets.js", "private-key.js", ".env.ts", "credentials.ts"]) put(file, "SENSITIVE");
+  symlinkSync(join(repo,"secrets.js"), join(repo,"link.ts"));
+  put("unrelated.ts", "export const XYZ_PRIVATE = 7;");
+  const result = trace(repo, {prompt:"REQUEST_SENTINEL"});
+  assert.equal(result.metrics.total, 1);
+  assert.deepEqual(result.files, []);
+  assert.throws(() => trace(repo, {file: "a.ts", prompt: "REQUEST_SENTINEL"}));
+  assert.deepEqual(stats(repo).map(r => r.ok), [false, true]);
+  const dir = directory(repo);
+  assert.doesNotMatch(readFileSync(join(dir, "runs.sqlite")).toString(), /REQUEST_SENTINEL|unrelated|XYZ_PRIVATE/);
+  assert.doesNotMatch(readFileSync(join(dir, readdirSync(dir).find(f => f.endsWith(".bin"))!)).toString(), /sensitiv|REQUEST_SENTINEL|credentials.ts|personalsecretmarker/i);
+});
+
+
+test("a removed global still reaches its old client without a warm cache or working telemetry", () => {
+  const {repo, git, put} = setup();
+  put("old.js", "globalThis.metrics = api;");
+  put("consumer.js", "const metric = window.metrics;");
+  git("add", ".");
+  git("commit", "-qm", "publish metric");
+  rmSync(join(repo,"old.js"));
+  writeFileSync(join(directory(repo), "runs.sqlite"), "invalid database");
+  const report = trace(repo, {changes:true});
+  assert.equal(report.metrics.recorded, false);
+  assert.equal(report.related[0]?.path, "consumer.js");
+});
+
+test("relative imports reach Python declarations and tests without matching a different package", () => {
+  const {repo, put} = setup();
+  put("orders/ledger.py", "async def settle_invoice(): pass");
+  put("orders/web/form.py", "from ..ledger import settle_invoice");
+  put("other/ledger.py", "pass");
+  put("orders/test_refund.py", "from . import ledger as billing");
+  const result = trace(repo, {symbol: "settle_invoice"});
+  assert.deepEqual(result.files, [{path: "orders/ledger.py", line: 1, why: "definition"}]);
+  assert.deepEqual(result.related.map(f => f.path), ["orders/web/form.py"]);
+  assert.deepEqual(result.tests.map(f => f.path), ["orders/test_refund.py"]);
+});
+
+test("prompt, edit, stop and late model requests stay on one turn without identifying the prompt or double-counting retries", () => {
+  const {repo, put} = setup();
+  put("ledger.ts", "export function reconcileLedger(){}");
+  const hook = (name: string, extra = {}) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook"], {
+    cwd:repo, encoding:"utf8", input: JSON.stringify({hook_event_name:name, cwd:repo, turn_id:"turn-1", session_id:"PRIVATE_SESSION", ...extra})
+  }));
+  const prompt = {prompt:"reconcile ledger PRIVATE_PROMPT"};
+  const output = hook("UserPromptSubmit",prompt);
+  assert.match(output.hookSpecificOutput.additionalContext, /ledger.ts/);
+  hook("UserPromptSubmit",prompt);
+  const event = {request_id:"req-1", attempt_number:1};
+  hook("PostModelRequest",event);
+  put("ledger.ts","export function reconcileLedger(){return 5}");
+  hook("Stop");
+  const retry = {...event, attempt_number:2, token_usage:{input_tokens:80, cached_input_tokens:30, output_tokens:4}};
+  hook("PostModelRequest",retry);
+  hook("PostModelRequest",retry);
+  const [run,duplicate] = stats(repo);
+  assert.ok(run && !duplicate);
+  assert.equal(run.contextBytes,Buffer.byteLength(output.hookSpecificOutput.additionalContext));
+  assert.deepEqual([run.changed,run.hits,run.requests,run.measured,run.input,run.cached,run.output],[1,1,2,1,80,30,4]);
+  assert.equal(run.first,undefined);
+  assert.equal(run.pairedInput,undefined);
+  recordComparison(repo,run.id,65,80);
+  assert.equal(stats(repo)[0]!.pairedBaseline,65);
+  assert.throws(()=>recordComparison(repo,run.id,100,80));
+  assert.doesNotMatch(readFileSync(join(directory(repo),"runs.sqlite")).toString(),/PRIVATE_|ledger.ts|req-1/);
+});
+
+test("prediction feedback breaks graph ties only for unambiguous edits since prompt", () => {
+  const {repo,put} = setup();
+  put("foo.ts","import './a'; import './b'; export function foo(){}");
+  put("a.ts","export const a = 1");
+  put("b.ts","export const b = 1");
+  const ask = (session:string,id:string) => trace(repo,{prompt:"foo"},{source:"agent",turn:{session,id}});
+  ask("one","old");
+  const first = ask("one","1");
+  assert.deepEqual(first.related.map(f => f.path),["a.ts","b.ts"]);
+  put("b.ts","export const b = 2");
+  endTurn(repo,{session:"one",id:"1"});
+  assert.equal(stats(repo)[0]!.changed,1);
+  assert.equal(ask("one","2").related[0]?.path,"b.ts");
+  ask("two","3");
+  put("a.ts","export const a = 2");
+  for (const [session,id] of [["one","2"],["two","3"]] as const) endTurn(repo,{session,id});
+  assert.deepEqual(stats(repo).slice(0,2).map(r=>r.hits),[undefined,undefined]);
+  assert.equal(ask("one","4").related[0]?.path,"b.ts");
+});
+
+test("a suite with many indirect imports cannot crowd out a nearby test", () => {
+  const {repo,put} = setup();
+  put("shop/app.ts", "import './cart'; import '../a'; import '../b'; import '../c'");
+  for (const path of ["shop/cart","a","b","c"]) put(path+".ts","export {}");
+  put("shop/cart.test.ts","import './cart'");
+  put("other.test.ts","import './a'; import './b'; import './c'");
+  assert.equal(trace(repo,{file:"shop/app.ts",limit:1}).tests[0]?.path,"shop/cart.test.ts");
+});
+
+test("co-located functions lead to a caller and its other named input in one bounded read", () => {
+  const {repo,put} = setup();
+  put("other.ts", "export function format(){}\nconst totals = [];\n// function readItems() {}");
+  put("bill.ts", "export function format(){}\nexport const totals = () => {\n  return 7;\n};\nexport function readItems(){}");
+  put("tax.ts", "const tax = {unit: config.SOURCE_SENTINEL};\n\n\n\nexport function rate(){\n  return 4;\n}");
+  put("entry.ts", "import {format, totals, readItems} from './bill';\nimport {rate} from './tax';\nconst items = readItems();\nconst n = rate({unit: tax.unit});\nformat(totals(items, n));");
+  put("bait.ts", 'import "./bill";\nconst note = "readItems()"; // format(totals())');
+  const prompt = "Use format(), totals() and readItems with the unit rate. PROMPT_SENTINEL";
+  const {files, related, context} = trace(repo, {prompt});
+  assert.deepEqual(files.map(f=>f.path), ["bill.ts","tax.ts"]);
+  assert.equal(related[0]?.path,"entry.ts");
+  assert.match(context, /bill\.ts:1-5/);
+  assert.match(context, /tax\.ts:1-1,5-7/);
+  assert.match(context, /entry\.ts:1-5/);
+  assert.match(context, /"unit","entry\.ts:4","tax\.ts:1"/);
+  assert.doesNotMatch(context, /SENTINEL|other\.ts|bait\.ts|readItems/);
+  assert.equal(trace(repo, {prompt}).context, context);
+});
+
+test("a common call without a unique definition keeps ordinary prompt ranking", () => {
+  const {repo,put} = setup();
+  put("a.ts", "export function render() {}");
+  put("invoice.ts", "export function render() {}");
+  const result = trace(repo, {prompt:"invoice render()"});
+  assert.equal(result.context, trace(repo, {prompt:"invoice render"}).context);
+  assert.match(result.context, /invoice\.ts/);
+});
+
+test("comparison timing counts tool and hook overlap only once and rejects impossible measurements", () => {
+  const dir = directory(setup().repo);
+  const without = {ms:100, input:90, cached:30, output:10, tools:1, passed:true};
+  const timing = {clientMs:10, toolMs:45, hookMs:60, overlapMs:20, queryMs:35, readBytes:42};
+  const pair = {at:1, task:"test", model:"local", snapshot:"same", without:{...without,timing},
+    with:{...without,timing:{...timing,firstTokenMs:3,streamingMs:2}},
+    controls:[{name:"Same settings",run:without}], rateCard:"gpt-6.3-astra-standard" as const};
+  recordBenchmark(dir, pair);
+  assert.deepEqual(comparisons(dir), [pair]);
+  assert.throws(() => recordBenchmark(dir, {...pair, controls:[{name:"Bad",run:{...without,cached:91}}]}), /measurements/);
+  assert.throws(() => recordBenchmark(dir,{...pair,without:{...without,requests:2,first:{input:85,cached:10}}}), /first request/);
+  const invalid: Record<string,number>[] = [{firstTokenMs:1}, {streamingMs:1}, {firstTokenMs:-1,streamingMs:1},
+    {firstTokenMs:0,streamingMs:0.5}, {firstTokenMs:3,streamingMs:3}];
+  for (const times of invalid)
+    assert.throws(() => recordBenchmark(dir,{...pair,with:{...without,timing:{...timing,...times}}}), /timing/);
+  timing.overlapMs = 0;
+  assert.throws(() => recordBenchmark(dir, pair), /timing/);
+});
+
+test("a linked read keeps function bodies and includes shared field references without copying source", () => {
+  const {repo,put} = setup();
+  put("entry.ts", "import {buildRows, readRate} from './invoice';\nconst params = {unit: src.unit};\nbuildRows(readRate(params));\n\n// src.unit\nlog(src.units);\nlog(src.unit);");
+  put("invoice.ts", [
+    "const row = {unit: config.PRIVATE_SENTINEL};", "", "", "",
+    "export function buildRows(src) {", "  const {units} = src;", "  let cost = 0;",
+    "  for (const item of src.items) {", "    cost += item.price;", "  }",
+    "  return {units, cost};", "}", "", "export function readRate() { return row.unit; }",
+  ].join("\n"));
+  const prompt = "Use buildRows() and readRate() to compute the unit rate";
+  const {context} = trace(repo, {prompt});
+  assert.ok(context.includes("sed -n '1p;5,14p' './invoice.ts'"), context);
+  assert.ok(context.includes("sed -n '1,3p;7p' './entry.ts'"), context);
+  assert.doesNotMatch(context, /PRIVATE_SENTINEL|cost/);
+  assert.equal(trace(repo, {prompt}).context, context);
+  put("invoice.ts",readFileSync(join(repo,"invoice.ts"),"utf8").replace("return {units, cost};",
+    "const spare = 1;\n  const tag = '}';\n  return {units,\n    nested: {cost}};"));
+  assert.match(trace(repo,{prompt}).context,/1p;5,6p;13,14p;17p/);
+});
+
+test("a scoped source read returns current linked evidence only inside its budget and directory", () => {
+  const {repo,put} = setup();
+  const source = (name:string) => [
+    "export function readItems(input) {", "  // COMMENT_MARKER", "  const tag = 'LITERAL_MARKER';",
+    "  const n = 987654;", "  return {"+name+":input.length};", "}", "export function totals(x) {return x;}",
+  ].join("\n");
+  put("src/order.ts",source("count"));
+  put("src/cart.ts","import {readItems,totals} from './order';\ntotals(readItems(cart));");
+  const lookup = (request:string) => trace(repo,{prompt:request+" source under src/ for readItems() and totals()"}).context;
+  assert.match(lookup("Read"), /count:input.length/);
+  assert.doesNotMatch(lookup("Read"), /MARKER|987654/);
+  assert.doesNotMatch(lookup("Do not read"), /input.length/);
+  for (const field of ["total","password","x,".repeat(2500)+"last"]) {
+    put("src/order.ts",source(field));
+    const context=lookup("Read");
+    if(field==="total") assert.match(context,/total:input.length/);
+    else assert.match(context,/sed -n/);
+    assert.doesNotMatch(context, /count:input.length/);
+  }
+  assert.doesNotMatch(readFileSync(join(directory(repo),"runs.sqlite")).toString(),/input.length|MARKER/);
+});
+
+test("direct test imports exclude indirect paths, self-links and repeated imports", () => {
+  const {repo,put} = setup();
+  put("api/base.ts","export const n = 1");
+  put("api/client.ts","import './base'; import './base'; import './client'");
+  put("api/client.test.ts","import './client.js'; const sample = \"require('./base')\"");
+  const turn = {session:"test",id:"audit"};
+  const {context} = trace(repo,{prompt:"Audit direct test coverage"},{source:"agent",turn});
+  const {areas,gaps} = JSON.parse(context.split("\n")[1]!);
+  assert.deepEqual(areas.api,{modules:2,tests:1,direct:1});
+  assert.deepEqual(gaps,[{path:"api/base.ts",importers:1}]);
+  for (const id of ["1","1","2"]) recordUsage(repo,turn,id,{input_tokens:50,cached_input_tokens:id==="1"?0:45,output_tokens:4});
+  const [run] = stats(repo);
+  assert.deepEqual(run?.first,{input:50,cached:0});
+  assert.equal(run?.input,100);
+});

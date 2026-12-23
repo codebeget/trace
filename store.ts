@@ -1,0 +1,38 @@
+import { hash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { serialize, deserialize } from "node:v8";
+import type { PastChange } from "./history.ts";
+import type { Facts } from "./graph.ts";
+
+export const digest = (data: string | Buffer) => hash("sha256", data, "hex");
+
+export function directory(root: string) {
+  const dir = join(resolve(process.env.TRACE_CACHE_DIR || tmpdir()), "trace-" + digest(root));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
+    throw Error("Trace needs a private cache directory");
+  }
+  return dir;
+}
+
+type Index = { entries: Map<string, Facts>; revision?: string; history?: readonly PastChange[] };
+const CACHE = "index-v8.bin";
+
+export function readIndex(dir: string): Index {
+  try {
+    const file = readFileSync(join(dir, CACHE)), body = file.subarray(64);
+    if (digest(body) === file.toString("ascii", 0, 64)) return deserialize(body);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code && (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  return { entries: new Map() };
+}
+
+export function saveIndex(dir: string, index: Index) {
+  const bytes = serialize(index), tmp = join(dir, randomUUID());
+  writeFileSync(tmp, Buffer.concat([Buffer.from(digest(bytes)), bytes]), {mode: 0o600, flag: "wx"});
+  renameSync(tmp, join(dir, CACHE));
+}

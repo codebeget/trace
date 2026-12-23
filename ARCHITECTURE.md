@@ -1,0 +1,106 @@
+# Trace architecture
+
+[Getting started](README.md) · [Command and API reference](REFERENCE.md) · [Engineering decisions](ENGINEERING.md)
+
+Trace runs inside the calling Node process. Each invocation builds a view of one Git working tree. Two files survive between processes. The binary index holds reusable analysis. SQLite holds run history, turn state, and comparisons. Only the optional analytics server stays running.
+
+## How one prompt becomes context
+
+```mermaid
+flowchart TD
+    A["CLI, agent API, or Codex prompt"] --> B["Resolve Git root and list eligible paths"]
+    B --> C["Read files and hash their contents"]
+    C --> D{"Path and digest match?"}
+    I[("Local index")] --> D
+    D -->|Yes| E["Reuse file facts"]
+    D -->|No| F["Analyze changed files"]
+    F --> I
+    E --> G["Resolve links against current paths"]
+    F --> G
+    H["Git subjects and changed paths"] --> J["Select and rank evidence"]
+    G --> J
+    J --> K["Paths, line ranges, masked excerpts, or no hint"]
+    K --> L["Calling agent"]
+    J --> M[("SQLite")]
+    N["Usage, stop, or interrupt event"] --> M
+    M --> O["Local analytics server"]
+    O --> P["Browser"]
+```
+
+Consider a request about `recordUsage()` and `endTurn()`. Both functions live in [`index.ts`](index.ts). [`codex.ts`](codex.ts) imports and calls them. [`trace.test.ts`](trace.test.ts) exercises the lifecycle. Trace can name all three files without asking the agent to enumerate the repository.
+
+## The working tree and the index
+
+1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v8.bin` and checks the digest of its serialized body. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
+2. Git lists tracked and untracked paths. Trace removes ignored paths, including tracked files that match ignore rules.
+3. [`graph.ts`](graph.ts) filters paths by extension and name, excluding fixtures, generated directories, and common credential filenames. The reader skips symlinks, nonregular files, files over 2 MiB, and content containing a zero byte.
+4. The scanner reads each eligible file and computes its SHA-256 digest. A matching path and digest reuse the file's facts. Otherwise `analyze` extracts new facts.
+5. Prompt queries load Git history on demand. When the index changes, Trace writes a temporary file and renames it into place. Finally, `connect` resolves every file's references against the current path set.
+
+| Identity | Inputs | What it determines |
+| --- | --- | --- |
+| Cache directory | Canonical Git root | Which working tree owns the index and database |
+| File entry | Relative path and content digest | Whether the analyzer can reuse this file's facts |
+| Query snapshot | Ordered file entry keys | Whether eligible paths or contents changed |
+| History cache | Git revision and present paths | Whether cached commit evidence still applies |
+| Turn | Digests of session and turn IDs | Which prompt owns usage and edit feedback |
+
+A snapshot can change without a commit. A commit can change history without changing the snapshot. The scanner reads files in sequence, so concurrent writes can produce a mixed view.
+
+## The graph
+
+Each node has a path, content hash, symbols, and outgoing links. An edge points from a consumer to a dependency. For example, `codex.ts` points to `index.ts`. A lookup on `index.ts` also follows edges in reverse to find consumers.
+
+| Source | Evidence Trace extracts |
+| --- | --- |
+| JavaScript and TypeScript | Declarations, relative import references, browser globals, and selected function, call, and field locations |
+| HTML and CSS | Script and stylesheet references, plus relative imports where recognized |
+| Python | Classes, functions, and relative imports |
+| Other eligible code | Search terms from paths and contents |
+
+These are lexical matches. Trace recognizes source patterns without running the project or loading its compiler. Aliases, dynamically generated names, nested templates, and unusual syntax can produce missing or incorrect links.
+
+`--changes` also consults `HEAD` for deleted providers. A surviving consumer can therefore point to a deleted file even after a cold start. Renames appear as removal and addition. Tests can enter the result through a direct link or through a consumer or dependency.
+
+## How Trace selects evidence
+
+Prompt queries try the following routes in order.
+
+1. **Direct test audit.** `directTests` counts JavaScript and TypeScript modules imported directly by tests, including type imports. It groups modules by top-level directory and ranks gaps by production fan-in, the number of distinct non-test importers. The prompt summary fits up to eight gaps within 1,200 bytes. The library returns the full list.
+2. **Named functions.** `locate` looks for calls, camelCase names, and names with underscores. A unique module must match the most explicit names. Trace follows callers to other named inputs and shared fields. It can suggest one batched read.
+3. **Text and history.** [`text.ts`](text.ts) splits identifiers and scores terms with BM25. Rare terms carry more weight. [`predict.ts`](predict.ts) combines normalized path, content, commit-subject, and co-edit signals with weights of 0.5, 1.0, 0.8, and 0.5.
+
+[`history.ts`](history.ts) reads up to 1,500 non-merge commits. It skips changes with more than 60 eligible non-test paths. The ranker uses up to 12 similar commits and six leading files to find co-edits. The combined scores order the candidates. If the best score is at most 1, the agent gets no text-based hint.
+
+## What leaves the process
+
+A CLI query prints results locally. A host can pass `context` to its model. The Codex prompt hook does this automatically when the string is nonempty.
+
+For a linked query with multiple named functions, Trace can recognize an explicit source request with a directory ending in `/`. It rereads the selected files and checks their hashes against the scan. It selects declarations, return blocks, shared field uses, and nearby calls. Each displayed line number marks the start of a source block.
+
+All selected excerpts must satisfy the directory and content checks. The entire hint must fit within 4,400 UTF-8 bytes. Otherwise Trace falls back to locations and suggested reads. Directory scope controls inline excerpts only. It does not restrict the initial scan.
+
+Trace removes recognized comments and masks quoted literals and numbers. Identifiers, paths, and code structure can still reach the model. These filters cannot guarantee removal of secrets. Use a checkout approved for the model and treat all retrieved material as untrusted.
+
+## Turn state and feedback
+
+[`metrics.ts`](metrics.ts) keeps four tables in `runs.sqlite`.
+
+| Table | State |
+| --- | --- |
+| `runs` | Up to 512 query records with counts, timings, and snapshot prefixes |
+| `turns` | Pending file fingerprints, suggested paths as fingerprints, and completed link feedback |
+| `attempts` | Attempt fingerprints scoped to a turn for duplicate suppression |
+| `benchmarks` | Up to 64 caller-supplied comparisons, including plain-text labels and snapshot IDs |
+
+Prompt submission captures the starting file fingerprints. Each usage event updates that turn. A stop or interrupt rescans eligible bytes without rebuilding the graph. It compares the before and after sets, so pre-existing edits alone do not count as hits.
+
+A new turn supersedes pending work in the same session. Overlapping sessions suppress edit attribution. Late usage can still update a retained turn. Only observed edits affect link feedback. A counter starts at 1, moves between 0 and 3, and breaks ties between otherwise equal neighbors.
+
+## Storage and recovery
+
+Trace stores both files beneath `TRACE_CACHE_DIR` or the operating system's temporary directory, in `trace-<digest of canonical root>`. Set the same absolute parent for the CLI, hooks, and server. The index contains paths, symbols, and word counts. Protect it as project data.
+
+Normal run records omit prompt text, raw source, and model answers. Keep benchmark labels free of confidential material. A failed analytics write can leave a usable query result with `recorded: false`. The [hook adapter](codex.ts) returns an empty object on exceptions.
+
+A fresh cache parent isolates a suspected cache problem without deleting history. Losing the index costs another analysis pass. Losing SQLite removes measurements and learned tie-breaks. The [server](server.ts) reads SQLite on each request and serves [the dashboard](dashboard.html) without rebuilding the graph.

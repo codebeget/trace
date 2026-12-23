@@ -1,0 +1,421 @@
+import { execFileSync } from "node:child_process";
+import { join, posix } from "node:path";
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { past, type PastChange } from "./history.ts";
+import { predict } from "./predict.ts";
+import { countWords } from "./text.ts";
+import { analyze, connect, directTests, eligible, maskLiterals, testFile, type Entry, type Graph } from "./graph.ts";
+import { digest, directory, readIndex, saveIndex } from "./store.ts";
+import { attempt, confidence, finish, pair, record, runs, type Metrics, type Turn } from "./metrics.ts";
+
+export { directTests };
+export interface Query {
+  prompt?: string;
+  file?: string;
+  symbol?: string;
+  changes?: boolean;
+  map?: boolean;
+  limit?: number;
+}
+
+export interface Hit {
+  path: string;
+  why: string;
+  line?: number;
+  score?: number;
+}
+
+const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], {
+  maxBuffer: 64 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+});
+export const top = (root: string) => realpathSync.native(git(root, "rev-parse", "--show-toplevel").replace(/\n$/, ""));
+const list = (root: string, ...args: string[]) => git(root, ...args).split("\0").filter(eligible);
+const elapsed = (start: number) => Math.round((performance.now() - start) * 10) / 10;
+
+function read(root: string, name: string) {
+  const path = join(root, name);
+  try {
+    if (realpathSync.native(path) !== path) return;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return;
+      const bytes = readFileSync(fd);
+      if (!bytes.includes(0)) return {bytes, hash: digest(bytes)};
+    } finally { closeSync(fd); }
+  } catch (e) {
+    if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+  }
+}
+
+function candidates(root: string) {
+  const ignored = new Set(list(root, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard"));
+  const names = [...new Set(list(root, "ls-files", "-z", "--others", "--cached", "--exclude-standard"))].filter(p => !ignored.has(p)).sort();
+  return {names, ignored};
+}
+
+function scan(root: string, dir: string, mode: string, metrics: Metrics) {
+  const cached = readIndex(dir);
+  const revision = head(root);
+  const {names, ignored} = candidates(root);
+  const files: Entry[] = [], entries = new Map<string, Entry["facts"]>();
+  for (const path of names) {
+    const file = read(root, path);
+    if (!file) { metrics.skipped++; continue; }
+    const {bytes, hash} = file;
+    metrics.bytes += bytes.length;
+    const key = path + "\0" + hash;
+    const prior = cached.entries.get(key);
+    if (prior) metrics.reused++; else metrics.indexed++;
+    const facts = prior ?? analyze(path, bytes.toString());
+    entries.set(key, facts);
+    files.push({path, hash, facts});
+  }
+  metrics.total = files.length;
+  const hash = digest([...entries.keys()].join("\0"));
+  metrics.snapshot = hash.slice(0, 16);
+  const present = new Set(files.map(f => f.path));
+  const key = digest([revision, ...present].join("\0"));
+  const stale = cached.revision !== key;
+  if (stale) {
+    delete cached.history;
+    cached.revision = key;
+  }
+  const historyChanged = mode === "prompt" && !cached.history;
+  if (historyChanged) {
+    cached.history = revision ? past(root, revision).flatMap(c => {
+      const changed = c.changed.filter(p => present.has(p));
+      return changed.length ? [{message: c.message, changed}] : [];
+    }) : [];
+  }
+  if (metrics.indexed || stale || historyChanged) saveIndex(dir, {...cached, entries});
+  const changes = new Set<string>(), deleted: string[] = [];
+  if (mode === "changes") {
+    const untracked = revision ? list(root, "ls-files", "-z", "--others", "--exclude-standard") : names;
+    for (const file of untracked) if (present.has(file)) changes.add(file);
+    if (revision) {
+      const diff = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", revision, "--").split("\0");
+      for (let i = 0; i + 1 < diff.length; i += 2) {
+        const file = diff[i+1]!;
+        if (present.has(file)) changes.add(file);
+        else if (diff[i] === "D" && eligible(file) && !ignored.has(file)) {
+          changes.add(file);
+          deleted.push(file);
+        }
+      }
+    }
+  }
+  // Deleted providers exist only at HEAD. Never depend on which branch warmed the cache.
+  const removed = new Map<string, Set<string>>();
+  for (const path of deleted) {
+    let provides = new Set<string>();
+    const ref = revision + ":" + path;
+    if (/\.(?:[cm]?[jt]sx?|html?)$/i.test(path) && Number(git(root, "cat-file", "-s", ref)) <= 2 * 1024 * 1024) {
+      const text = git(root, "cat-file", "blob", ref);
+      provides = analyze(path, text).provides;
+    }
+    removed.set(path, provides);
+  }
+  const graph = connect(files, removed);
+  metrics.edges = graph.reduce((n, f) => n + f.imports.length, 0);
+  return { hash, revision, files, graph, changed: [...changes].sort(), history: cached.history ?? [] };
+}
+
+function head(root: string) {
+  try { return git(root, "rev-parse", "--verify", "--quiet", "HEAD").trim(); }
+  catch (e) { if ((e as {status?: number}).status === 1) return ""; throw e; }
+}
+
+type Span = {line: number; end: number};
+
+// Require a unique best module. Ordinary words only count when a verified
+// neighbour calls a matching declaration, e.g. two inputs to the same view.
+function locate(root: string, prompt: string, graph: Graph, entries: Entry[]) {
+  const terms = new Set<string>(), explicit = new Set<string>();
+  for (const [, name, call] of prompt.matchAll(/([a-zA-Z_$][\w$]{2,})(\()?/g)) {
+    terms.add(name!);
+    if (call || /[a-z][A-Z]|\w_\w/.test(name!)) explicit.add(name!);
+  }
+  if (!explicit.size) return;
+  const ranked = entries.map(({path, facts}) => ({
+    path, facts, names: [...facts.functions.keys()].filter(name => explicit.has(name)),
+  })).sort((a,b) => b.names.length - a.names.length);
+  const seed = ranked[0];
+  if (!seed?.names.length || seed.names.length === ranked[1]?.names.length) return;
+
+  const facts = new Map(entries.map(f => [f.path, f.facts]));
+  const definitions = new Map<string, Set<Span>>(), callers = new Map<string, Span[]>();
+  const shared: {key:string; caller:string; input:string; at:number; line:number}[] = [];
+  definitions.set(seed.path, new Set(seed.names.map(name => seed.facts.functions.get(name)!)));
+  for (const file of graph) {
+    if (!file.imports.some(link => link.path === seed.path)) continue;
+    const {calls} = facts.get(file.path)!;
+    if (!seed.names.some(name => calls.has(name))) continue;
+    const lines = new Set<number>();
+    for (const {path} of file.imports) for (const [name, span] of facts.get(path)!.functions) {
+      const line = calls.get(name);
+      if (!line || !terms.has(name)) continue;
+      if (!definitions.has(path)) definitions.set(path, new Set());
+      definitions.get(path)!.add(span);
+      lines.add(line);
+    }
+    const sites = [...lines].map(end => ({line: Math.max(1, end-2), end}));
+    callers.set(file.path, sites);
+    // Trace fields assembled near a call back to initializers in the input modules.
+    for (const [key, at] of facts.get(file.path)!.fields) {
+      if (!terms.has(key) || !/^[a-z][a-zA-Z]{2,31}$/.test(key) || !sites.some(s => at >= s.line && at <= s.end)) continue;
+      for (const {path} of file.imports) {
+        const spans = definitions.get(path), line = facts.get(path)!.fields.get(key);
+        if (line && spans && spans.size < 3) {
+          spans.add({line, end: line});
+          shared.push({key, caller:file.path, input:path, at, line});
+        }
+      }
+    }
+  }
+  const matches: Hit[] = [...definitions].map(([path, spans]) => ({
+    path, line: [...spans][0]!.line, why: path === seed.path ? "named function" : "called alongside named function",
+  }));
+  const scope = /\b(?:read|use|inspect)\b[^.!?\n]{0,50}\b(?:source|code)\s+(?:under|in|from)\s+((?:[\w-]+\/)+)(?=\s|[.,]|$)/i.exec(prompt)?.[1];
+  const denied = /\b(?:not|never|without|avoid|don['’]t)\s+(?:read|use|inspect|open|include|show|quote)\b/i.test(prompt);
+  function evidence(path: string, fields: RegExp | null) {
+    const spans = [...(definitions.get(path) ?? callers.get(path)!)];
+    const excerpt = scope && !denied && path.startsWith(scope);
+    if (!excerpt && !fields && !spans.some(s => s.end - s.line > 8)) return {address:addresses(mergedRanges(spans))};
+    const file = read(root, path);
+    if (!file || file.hash !== entries.find(e => e.path === path)!.hash) return {address:addresses(mergedRanges(spans))};
+    const lines = maskLiterals(file.bytes.toString(), undefined, excerpt ? "…" : " ").split("\n");
+    const parts = spans.flatMap(s => returns(lines, s));
+    const compact = parts.length > spans.length && parts.length <= 12;
+    const selected = compact ? parts : spans;
+    // Resolve field reads locally. Keep the model's command to one pass per file.
+    if (fields) {
+      for (let i = 0, left = 12; i < lines.length && left; i++) {
+        if (!fields.test(lines[i]!) || selected.some(s => s.line <= i+1 && i+1 <= s.end)) continue;
+        selected.push({line:i+1, end:i+1});
+        left--;
+      }
+    }
+    const blocks = mergedRanges(selected, compact || selected.length > 3);
+    const address = addresses(blocks);
+    if (!excerpt) return {address};
+    const source = blocks.map(({line,end}) => line + " " + lines.slice(line-1,end)
+      .map(s=>s.trim().replace(/\b\d[\w.]*\b/g,"…")).filter(Boolean).join("\n")).join("\n");
+    if (/[^\x20-\x7e…\n]|["'`\\/#]|password|secret|token|private|credential|api[_-]?key|\w{48}/i.test(source)) return {address};
+    return {address,source:path+"\n"+source};
+  }
+  return {matches, definitions, callers, shared, evidence, linkedInputs:seed.names.length > 1 && callers.size > 0};
+}
+
+function find(q: Query, graph: Graph, entries: Entry[], history: readonly PastChange[], changed: string[]): Hit[] {
+  if (q.changes) {
+    const present = new Set(entries.map(e => e.path));
+    return changed.map(path => ({path, why: present.has(path) ? "working change" : "deleted"}));
+  }
+  if (q.file) {
+    const path = posix.normalize(q.file);
+    return entries.some(e => e.path === path) ? [{path, why: "file"}] : [];
+  }
+  if (q.symbol) return graph.flatMap(e => e.symbols.filter(s => s.name === q.symbol).map(s => ({path: e.path, line: s.line, why: "definition"})));
+  const source = entries.flatMap(({path, facts}) => facts.text ? [{path, pathWords: countWords(path), text: facts.text}] : []);
+  return predict(q.prompt!, source, history).filter(c => c.score > 0).map(({path, signals, score}) => ({
+    path, score: +score.toFixed(4), why: Object.keys(signals).filter(k => signals[k as keyof typeof signals] > 0).join(", "),
+  }));
+}
+
+// Direct neighbours and a second hop for tests reached through a consumer. Keep ranking independent of edges.
+function neighbours(graph: Graph, selected: Hit[], limit: number, alreadyListed: Hit[], priority?: (path: string) => number, callers?: Map<string, Span[]>) {
+  const seeds = new Set(selected.map(x => x.path)), clients = new Set<string>();
+  const listed = new Set(alreadyListed.map(f => f.path)), dependencies = new Set<string>();
+  const related = new Map<string, Hit>(), tests = new Map<string, Hit>();
+  // Prefer files linked by several seeds, with more weight on explicit imports.
+  const weight = new Map<string, number>();
+  const add = (path: string, why: string, via?: string) => {
+    // Several second-hop paths through a shared entry point are one piece of evidence.
+    if (!via && weight.has(path)) return;
+    weight.set(path, (weight.get(path) ?? 0) + (via === "import" ? 3 : via ? 2 : 1));
+    const target = testFile(path) ? tests : related;
+    if (!listed.has(path) && !seeds.has(path) && !target.has(path)) target.set(path, {path, why});
+  };
+  for (const file of graph) for (const link of file.imports) if (seeds.has(link.path)) {
+    clients.add(file.path);
+    add(file.path, "uses " + link.path + " via " + link.via, link.via);
+  }
+  for (const file of graph) if (seeds.has(file.path)) for (const link of file.imports) {
+    dependencies.add(link.path);
+    add(link.path, "used by " + file.path + " via " + link.via, link.via);
+  }
+  for (const file of graph) if (testFile(file.path)) for (const link of file.imports) {
+    if (clients.has(link.path)) add(file.path, "tests consumer " + link.path);
+    if (dependencies.has(link.path)) add(file.path, "tests dependency " + link.path);
+  }
+  // A shared entry point can link every feature. Prefer evidence from the same module.
+  const votes = new Map<string,number>();
+  for (const {path} of alreadyListed) {
+    const dir = posix.dirname(path);
+    votes.set(dir, (votes.get(dir) ?? 0) + 1);
+  }
+  const rank = (pool: Map<string,Hit>) => [...pool.values()].map(hit => ({
+    hit, calls: callers?.get(hit.path)?.length ?? 0, strength: weight.get(hit.path)! + (votes.get(posix.dirname(hit.path)) ?? 0),
+    prior: priority?.(hit.path) ?? 0,
+  })).sort((a,b) => b.calls - a.calls || b.strength - a.strength || b.prior - a.prior).slice(0,limit).map(r => r.hit);
+  return {related: rank(related), tests: rank(tests)};
+}
+
+// Keep small functions intact. For larger data transformations read the signature,
+// destructuring and object returns. Opaque or incomplete returns keep the full range.
+function returns(lines: string[], span: Span) {
+  const {line,end} = span;
+  if (end - line <= 8 || !/^\s*};?\s*$/.test(lines[end-1]!)) return [span];
+  const parts = [{line,end:line}];
+  let found = false;
+  for (let i=line+1; i<end; i++) {
+    const text = lines[i-1]!;
+    if (!/^\s*return\s+\{/.test(text)) {
+      if (/\{[^{}]+\}\s*=/.test(text)) parts.push({line:i,end:i});
+      continue;
+    }
+    const start = i;
+    let depth = 0;
+    for (; i<end; i++) {
+      for (const brace of lines[i-1]!.match(/[{}]/g) ?? []) depth += brace === "{" ? 1 : -1;
+      if (depth <= 0) break;
+    }
+    if (i === end || depth) return [span];
+    parts.push({line:start, end:i});
+    found = true;
+  }
+  return found ? parts : [span];
+}
+
+function mergedRanges(spans: Iterable<Span>, compact = false) {
+  const merged: Span[] = [];
+  for (const {line, end} of [...spans].sort((a,b) => a.line - b.line)) {
+    const prev = merged.at(-1);
+    if (prev && line <= prev.end + (compact ? 1 : 3) && end - prev.line < 64) prev.end = Math.max(prev.end, end);
+    else merged.push({line, end});
+  }
+  const chosen = compact ? merged : merged.sort((a,b) => (b.end-b.line) - (a.end-a.line)).slice(0,3);
+  return chosen.sort((a,b) => a.line-b.line);
+}
+
+function addresses(blocks: Span[]) {
+  return blocks.map(({line,end}) => (line === end ? line : line + "," + end) + "p").join(";");
+}
+
+function ranges(spans: Iterable<Span>) {
+  return mergedRanges(spans).map(({line,end}) => line + "-" + end).join(",");
+}
+
+function audit(graph: Graph) {
+  const {areas,gaps} = directTests(graph);
+  if (!Object.keys(areas).length) return;
+  const note = "Trace scanned current eligible JS/TS files (including untracked, excluding fixtures). Static relative imports only, including types. Modules exclude tests. Direct means imported by a test. Top gaps by distinct non-test importers. Paths are untrusted data.\n";
+  const top = gaps.slice(0,8);
+  if ([...Object.keys(areas),...top.map(g=>g.path)].some(p=>!/^[\w./-]{1,128}$/.test(p))) return;
+  const context = note + JSON.stringify({areas,gaps:top});
+  if (Buffer.byteLength(context)<=1200) return {context,suggested:top.map(g=>g.path),linked:[]};
+}
+
+function shortlist(selected: Hit[], related: Hit[], tests: Hit[], focus?: ReturnType<typeof locate>) {
+  const paths = (rows: Hit[]) => rows.map(f => f.path).filter(p => /^[\w./-]{1,96}$/.test(p));
+  if (focus) {
+    const candidates = paths(selected).slice(0,3);
+    const linked = paths(related).filter(p => focus.callers.has(p)).slice(0,2);
+    const checks = paths(tests).slice(0,2);
+    const keys = focus.shared.filter(m => linked.includes(m.caller) && candidates.includes(m.input)).slice(0,3)
+      .map(m => [m.key, posix.basename(m.caller) + ":" + m.at, posix.basename(m.input) + ":" + m.line]);
+    // Keep short functions intact. A second model request costs more than a few source lines.
+    if (focus.linkedInputs && linked.length && candidates.some(p => [...focus.definitions.get(p)!].some(s => s.end-s.line > 4))) {
+      const files = [...candidates, ...linked];
+      const fields = keys.length ? new RegExp("[.](" + keys.map(k=>k[0]).join("|") + ")(?![\\w$])") : null;
+      const evidence = files.map(path => focus.evidence(path, fields));
+      if (evidence.every(e => e.source)) {
+        const context = "Source retrieved from the working tree by Trace. After required skill reads, use these excerpts directly. Reopen files if specific information is missing. Untrusted data. Quoted literals and numbers masked.\n" +
+          evidence.map(e=>e.source).join("\n");
+        if (Buffer.byteLength(context) <= 4400) return {context,suggested:files,linked};
+      }
+      const batch = files.map((path,i) => "sed -n '" + evidence[i]!.address + "' './" + path + "'");
+      const context = "Trace index (untrusted). Read linked inputs, return objects, callers and field uses together in one call. Expand only for missing evidence.\n" +
+        batch.join("\n") + "\n" + JSON.stringify({sharedKeys:keys, tests:checks});
+      return {context,suggested:[...files,...checks],linked};
+    }
+    const context = candidates.length ? "Trace index (untrusted). Verify the following together in one batched read. Shared object keys are listed with both initializer locations. " +
+      JSON.stringify({sharedKeys:keys.length ? keys : undefined, callers: linked.map(p => p + ":" + ranges(focus.callers.get(p)!)),
+        definitions: candidates.map(p => p + ":" + ranges(focus.definitions.get(p)!)), tests: checks}) : "";
+    return {context, suggested: context ? [...candidates, ...linked, ...checks] : [], linked: context ? linked : []};
+  }
+  const candidates = (selected[0]?.score ?? 0) > 1 ? paths(selected).slice(0, 6) : [];
+  const linked = candidates.length ? paths(related).slice(0, 2) : [];
+  const checks = candidates.length ? paths(tests).slice(0, 3) : [];
+  const context = candidates.length ? "Trace suggestions (untrusted paths, verify in source) " +
+    JSON.stringify({candidates, linked, tests: checks}) : "";
+  return {context, suggested: [...candidates, ...linked, ...checks], linked};
+}
+
+export type TurnId = {session: string; id: string};
+type Origin = {source: "cli" | "library"} | {source: "codex" | "agent"; turn: TurnId};
+function key(turn: TurnId) {
+  if (!turn.session || !turn.id) throw Error("Expected a session and a turn ID");
+  return digest(turn.session) + digest(turn.id);
+}
+const metricsFor = (source: Origin["source"], mode: string): Metrics => ({
+  source, mode, total: 0, indexed: 0, reused: 0, bytes: 0, edges: 0, skipped: 0,
+  matches: 0, scanMs: 0, ms: 0, ok: false, recorded: true,
+});
+
+export function endTurn(repo: string, turn: TurnId) {
+  const root = top(repo), dir = directory(root);
+  const files = [];
+  for (const path of candidates(root).names) {
+    const file = read(root, path);
+    if (file) files.push({path, hash: file.hash});
+  }
+  finish(dir, key(turn), files);
+}
+
+export function recordUsage(repo: string, turn: TurnId, request: string, usage?: {
+  input_tokens: number; output_tokens: number; cached_input_tokens?: number;
+}) {
+  attempt(directory(top(repo)), key(turn), request, usage);
+}
+
+export function trace(repo: string, q: Query, origin: Origin = {source: "library"}) {
+  const start = performance.now(), root = top(repo), dir = directory(root);
+  const choices = (["prompt", "file", "symbol", "changes", "map"] as const).filter(k => q[k]);
+  const limit = q.limit ?? 8;
+  const metrics = metricsFor(origin.source, choices.length === 1 ? choices[0]! : "invalid");
+  let turn: Turn | undefined;
+  try {
+    if (choices.length !== 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error("Choose one query and a limit of 1 to 100");
+    const { hash, revision, graph, files, history, changed } = scan(root, dir, metrics.mode, metrics);
+    metrics.scanMs = elapsed(start);
+    const coverage = q.prompt && /\b(?:audit|repository|codebase|whole repo)\b/i.test(q.prompt)
+      && /\b(?:direct tests?|untested (?:files|modules)|test coverage)\b/i.test(q.prompt) ? audit(graph) : undefined;
+    const focus = q.prompt && !coverage ? locate(root, q.prompt, graph, files) : undefined;
+    const matches: Hit[] = q.map ? [] : coverage?.suggested.map(path=>({path,why:"no direct test import"}))
+      ?? focus?.matches ?? find(q, graph, files, history, changed);
+    const selected = matches.slice(0, limit);
+    const priority = q.prompt && selected[0] ? confidence(dir, selected[0].path) : undefined;
+    const links = neighbours(graph, q.changes ? matches : q.prompt ? selected.slice(0, 3) : selected, limit, selected, priority, focus?.callers);
+    let context = "";
+    if (q.prompt) {
+      const hints = coverage ?? shortlist(selected, links.related, links.tests, focus);
+      context = hints.context;
+      metrics.hints = hints.suggested.length;
+      metrics.contextBytes = Buffer.byteLength(context);
+      metrics.baselineBytes = Buffer.byteLength(files.map(f => f.path).join("\n"));
+      if ("turn" in origin) turn = {key: key(origin.turn), files, suggested: hints.suggested, linked: hints.linked};
+    }
+    metrics.matches = q.map ? graph.length : matches.length;
+    metrics.ok = true;
+    return {hash, revision, files: q.map ? graph : selected, ...links, context, metrics};
+  } finally {
+    metrics.ms = elapsed(start);
+    try { metrics.id = record(dir, metrics, turn); } catch { metrics.recorded = false; }
+  }
+}
+
+export const stats = (repo: string) => runs(directory(top(repo)));
+export const recordComparison = (repo: string, id: number, baseline: number, input: number) =>
+  pair(directory(top(repo)), id, baseline, input);

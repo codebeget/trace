@@ -1,1 +1,61 @@
-# trace
+# Trace
+
+Trace helps coding agents find the code they need in a Git working tree. It connects definitions to callers and tests, then returns a short list of paths or selected source lines. You can run a query locally without a model, an API key, or a running server.
+
+[Command and API reference](REFERENCE.md) · [Architecture](ARCHITECTURE.md) · [Engineering decisions and measurements](ENGINEERING.md)
+
+## Find a definition and its callers
+
+Use Node.js 26 or later and Git. The library runs directly from this folder. It has no package dependencies.
+
+1. If you are moving Trace to another project, copy this directory to `trace/` at its Git root. Keep the folder name for the examples below.
+2. From the Git root, run the same lookup twice.
+
+   ```sh
+   node trace/run.mjs . --symbol recordUsage
+   node trace/run.mjs . --symbol recordUsage
+   ```
+
+   Look for the definition in `trace/index.ts`, a caller in `trace/codex.ts`, and a test in `trace/trace.test.ts`. On an unchanged tree, the second run should report `0 indexed` and reuse the file analyses.
+
+3. Preview what the agent would receive for a question about the same code.
+
+   ```sh
+   node trace/run.mjs . --context "How do recordUsage() and endTurn() handle the same turn?"
+   ```
+
+   Open the suggested locations before you edit. Trace never executes suggested commands. Omit `--context` to inspect ranked matches if the preview is empty.
+
+## Review the impact of an edit
+
+```sh
+node trace/run.mjs . --changes
+node trace/run.mjs . --context "Audit direct test coverage"
+node --test trace/trace.test.ts
+```
+
+`--changes` shows working changes and nearby code. The audit lists modules that tests do not import directly. A test can still reach those modules through another file. Run the affected project's checks as well.
+
+## Connect Codex
+
+Review [what can reach the model](ARCHITECTURE.md#what-leaves-the-process) before enabling hooks. A scoped request such as `Read source under src/ for totals() and readItems()` can include masked code in the prompt.
+
+1. Inspect the four Trace handlers in the Dashboard checkout's `.codex/hooks.json`. When moving Trace, merge those handlers into the target project's hook file. Preserve unrelated handlers. [Hook settings](REFERENCE.md#codex-hooks) lists the command and timeouts.
+2. Review the commands in `/hooks` for the trusted checkout. Confirm that the hook environment can run `node` and `git`.
+3. Ask Codex how `recordUsage()` and `endTurn()` handle the same turn. After the turn ends, inspect the latest prompt record.
+
+   ```sh
+   node trace/run.mjs . --stats --json
+   ```
+
+   Look for `source: "codex"` and compare `requests` with `measured`. The normal hooks leave the agent's tools and skills available. The optional `--source-only` launcher changes that environment.
+
+## Inspect local analytics
+
+```sh
+node trace/run.mjs . --dashboard
+```
+
+Open [Trace analytics](http://127.0.0.1:8766/) and select a run. Use **Refresh** after a query. If the port is busy, use the existing server for this checkout or add `--port 8876`. Stop a server you started with Ctrl+C.
+
+The dashboard reads local records. To measure savings, [compare equivalent tasks](ENGINEERING.md#how-to-evaluate-a-change). A single run cannot tell you how long the task would have taken without Trace.
