@@ -59,6 +59,8 @@ The numbers above are from the Codex adapter and one read-only task. On Claude C
 
 **Retrieval beats a simple guess, and is modest.** [`eval.ts`](eval.ts) replays finished tasks at the commit before each landed. On 67 held-out tasks a list of 16 files held a changed file in 62, against 45 for the 16 most recently changed files. The list held 27% of all changed files. One repository and two days of work: the tasks are not independent.
 
+**What moved the replay, and what did not.** Reading whole commit messages, and not only their subjects, put a changed file into 57 hints of 67 on the development half (from 52) and into 54 on the held-out half (from 51). Three ideas from large code search systems were tried on top and left out: counting a word in a declared name or a path five times (BM25F) lowered the share of changed files found from 34.7% to 32.2%; ranking outward from the best files along the import links (seeded PageRank) changed nothing; showing only names near the best one found fewer right files.
+
 **No saving is shown.** [`bench.ts`](bench.ts) ran eight tasks twice on Sonnet, with the hooks and without, at the same minute. The agent had to name the files that the task would change.
 
 | Eight pairs | Without Trace | With Trace |

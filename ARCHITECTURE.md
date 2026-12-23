@@ -31,7 +31,7 @@ Consider a request about `recordUsage()` and `endTurn()`. Both functions live in
 
 ## The working tree and the index
 
-1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v12.bin` and checks the digest of its serialized body. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
+1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v13.bin` and checks the digest of its serialized body. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
 2. Git lists tracked and untracked paths. Trace removes ignored paths, including tracked files that match ignore rules.
 3. [`graph.ts`](graph.ts) filters paths by extension and name, excluding fixtures, generated directories, and common credential filenames. The reader skips symlinks, nonregular files, files over 2 MiB, and content containing a zero byte.
 4. The scanner compares each eligible file's size, both change times and inode with what it saw last. A file that looks the same is not opened. Any other file is read and hashed with SHA-256. A matching path and digest reuse the file's facts. Otherwise `analyze` extracts new facts. A file changed within the last two seconds is always read, as Git's own index does.
