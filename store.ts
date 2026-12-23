@@ -21,7 +21,7 @@ export function directory(root: string) {
 // What a file looked like when its bytes were last read. An empty hash marks a file that the reader passes over.
 export type Seen = {size: bigint; mtime: bigint; ctime: bigint; ino: bigint; hash: string};
 type Index = { entries: Map<string, Facts>; seen?: Map<string, Seen>; revision?: string; history?: readonly PastChange[] };
-const CACHE = "index-v11.bin";
+const CACHE = "index-v12.bin";
 
 export const indexBytes = (dir: string) => {
   try { return statSync(join(dir, CACHE)).size; } catch { return 0; }

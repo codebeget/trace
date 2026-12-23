@@ -3,10 +3,10 @@ import { countWords } from "./text.ts";
 
 const source = /\.(?:[cm]?[jt]sx?|sql|css|html?|py|go|rs|java|kt|rb|cs|swift)$/i;
 const skip = /(?:^|\/)(?:\.[^/]+|node_modules|coverage|__fixtures__|fixtures|build|dist|vendor|generated|backend\/data)(?:\/|$)|\.(?:min|generated|bundle)\.|(?:^|[./_-])(?:env|secrets?|credentials?|private[-_]?key|keystore|passwords?)(?:[./_-]|$)/i;
-// `awsCredentials.ts` is as much a credential file as `aws-credentials.ts`.
-const worded = (name: string) => name.replace(/([a-z\d])([A-Z])/g, "$1-$2");
-export const eligible = (name: string) => source.test(name) && !skip.test(worded(name));
-export const manifest = (name: string) => /(?:^|\/)package\.json$/.test(name) && !skip.test(worded(name));
+// `awsCredentials.ts` is as much a credential file as `aws-credentials.ts`. `SecretInput.tsx` is a component.
+const camelSecret = /[a-z\d](?:Env|Secrets?|Credentials?|PrivateKey|Keystore|Passwords?)\.[\w.]+$/;
+export const eligible = (name: string) => source.test(name) && !skip.test(name) && !camelSecret.test(name);
+export const manifest = (name: string) => /(?:^|\/)package\.json$/.test(name) && !skip.test(name);
 // A workspace package: where it lives, and the file behind each path that it exports.
 export type Packages = Map<string, {dir: string; targets: Map<string, string>}>;
 export const testFile = (name: string) => /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.|_test\.\w+$|(?:^|\/)test_[^/]+\.py$/i.test(name);
@@ -30,7 +30,7 @@ function excerpt(lines: string[], line: number) {
 
 export function maskLiterals(text: string, imports?: Set<string>, marker = " ", sites?: [at: number, spec: string, named: boolean][]) {
   // Skip quoted examples and comments, retaining line numbers for symbol lookup.
-  const tokens = /(?:\bfrom\s*|\bimport\s*|\b(?:require|import|createRequire\(import\.meta\.url\))\s*\(\s*|@import\s+)["']([^"'\r\n]+)["']|\/\*[\s\S]*?\*\/|\/\/[^\n]*|(?<=(?:^|[=(,:;!&|?{}\[\n]|\breturn)[ \t]*)\/(?![*\/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^\/\\\n\[])+\/[a-z]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+  const tokens = /(?:\bfrom\s*|\bimport\s*|\b(?:require|import|createRequire\(import\.meta\.url\))\s*\(\s*|@import\s+)["']([^"'\r\n]+)["']|\/\*[\s\S]*?\*\/|\/\/[^\n]*|(?<=(?:^|[=(,:;!&|?{}\[\n]|\breturn)[ \t]*)\/(?![*\/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^\/\\\n\[])+\/[a-z]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\$]|\\.|\$(?!\{)|\$\{(?:[^{}`]|\{[^{}]*\}|`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[^{}`]*\})*`)*\})*`/g;
   return text.replace(tokens, (m, spec, at) => {
     if (spec) {
       imports?.add(spec);
@@ -42,14 +42,17 @@ export function maskLiterals(text: string, imports?: Set<string>, marker = " ", 
 
 // Store unresolved names. A new file, deletion or rename can change an unchanged import.
 export function analyze(name: string, text: string) {
-  const symbols: { name: string; line: number }[] = [];
+  // `local` marks a name that is declared inside something else, such as a variable of a function.
+  const symbols: { name: string; line: number; local?: true }[] = [];
+  // A whole file that this one exports under a name: `export * as Outbox from "./Outbox.ts"`.
+  const namespaces: [name: string, spec: string][] = [];
   const functions = new Map<string, {line: number; end: number}>(), calls = new Map<string, number>(), fields = new Map<string, number>();
   const imports = new Set<string>(), provides = new Set<string>(), uses = new Set<string>(), exported = new Set<string>();
   const refs = new Map<string, {names: Set<string>; all: boolean}>();
   if (/\.(?:[cm]?[jt]sx?|html?|css)$/i.test(name)) {
     if (/\.html?$/i.test(name)) {
       // An address with a scheme or a host is another site's file.
-      for (const [, spec] of text.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#\s]+\.(?:[cm]?js|css))/gi)) {
+      for (const [, spec] of text.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#\s]+\.(?:[cm]?[jt]sx?|css))/gi)) {
         if (!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(spec!)) imports.add(spec!);
       }
     }
@@ -58,13 +61,17 @@ export function analyze(name: string, text: string) {
     for (const spec of specs) if (/^\.{1,2}\//.test(spec)) imports.add(spec);
     // A package is imported by name. Keep the names taken from it, so that a link can lead to the file that declares each.
     for (const [at, spec, named] of sites) {
-      if (!/^(?:@[\w.-]+\/)?[a-zA-Z][\w.-]*(?:\/[\w./-]+)?$/.test(spec) || spec.startsWith("node:")) continue;
+      const relative = /^\.{1,2}\//.test(spec);
+      if (!relative && (!/^(?:@[\w.-]+\/)?[a-zA-Z][\w.-]*(?:\/[\w./-]+)?$/.test(spec) || spec.startsWith("node:"))) continue;
       const ref = refs.get(spec) ?? {names: new Set<string>(), all: false};
       refs.set(spec, ref);
       // `at` counts in the text as written. The masked copy is shorter after every literal, so it cannot be cut there.
-      const head = text.slice(Math.max(0, at - 800), at);
+      // An import list can run over a hundred lines. The clause ends at the last `;` or `}` of the statement before.
+      const head = text.slice(Math.max(0, at - 16_000), at);
       const start = [...head.matchAll(/(?<![\w$.])(?:import|export)(?![\w$])/g)].at(-1);
       const clause = named && start ? head.slice(start.index + 6).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").replace(/^\s*type\b/, "") : "";
+      const whole = /^\s*\*\s*as\s+([\w$]+)\s*$/.exec(clause);
+      if (whole && /\bexport\s*$/.test(head.slice(0, start!.index + 6)) && /^\.{1,2}\//.test(spec)) namespaces.push([whole[1]!, spec]);
       const braces = /\{([^}]*)\}/.exec(clause);
       if (!braces || /[;()=]/.test(clause) || clause.replace(braces[0], "").replace(",", "").trim()) ref.all = true;
       if (braces && !/[;()=]/.test(clause)) for (const part of braces[1]!.split(",")) {
@@ -81,14 +88,14 @@ export function analyze(name: string, text: string) {
     for (const s of lines) {
       line++;
       for (const [, key, set] of s.matchAll(globals)) {
-        if (set && !testFile(name)) {
+        if (set && !testFile(name) && !/\btypeof\s+(?:window|globalThis|root)\.[\w$]+\s*$/.test(s.slice(0, s.indexOf(key!, 0) + key!.length))) {
           provides.add(key!);
           symbols.push({name: key!, line});
         } else if (!set) uses.add(key!);
       }
       // `type Name,` inside the braces of an import names a type and declares nothing.
       const d = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|(?:const\s+)?enum|type(?=\s+[\w$]+\s*[=<])|const|let|var)\s+([\w$]+)/.exec(s);
-      if (d) symbols.push({ name: d[1]!, line });
+      if (d) symbols.push({ name: d[1]!, line, ...(/^\s/.test(s) ? {local: true as const} : {}) });
       if (d && /^\s*export\b/.test(s)) exported.add(d[1]!);
       if (!script) continue;
       // First object initializer sourced from another object, without its value.
@@ -119,7 +126,7 @@ export function analyze(name: string, text: string) {
       }
     }
   }
-  return { symbols, imports, provides, uses, functions, calls, fields, exported,
+  return { symbols, imports, provides, uses, functions, calls, fields, exported, namespaces,
     refs: [...refs].map(([spec, {names, all}]) => ({spec, names: [...names], all})), text: testFile(name) ? null : countWords(text) };
 }
 
@@ -135,6 +142,16 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
     providers.get(key)!.add(file);
   }
   const extensions = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"];
+  // The file that a path written in `file` means.
+  const toFile = (file: string, spec: string) => {
+    // A path from the root of a site: the site's folder is the nearest one above the page that holds the file.
+    const above = (dir: string): string[] => dir === "." ? [""] : [dir, ...above(path.dirname(dir))];
+    const starts = spec.startsWith("/") ? above(path.dirname(file)).map(dir => path.join(dir, spec.slice(1))) : [path.join(path.dirname(file), spec)];
+    const bases = starts.flatMap(base => [base, base + "/index", ...(/\.[cm]?jsx?$/.test(base) ? [base.replace(/jsx?$/, "ts"), base.replace(/jsx?$/, "tsx")] : [])]);
+    const candidates = /\.py$/i.test(file) ? [starts[0] + ".py", starts[0] + "/__init__.py"] : bases.flatMap(b => extensions.map(ext => b + ext));
+    return candidates.find(p => paths.has(p));
+  };
+  const byPath = new Map(entries.map(e => [e.path, {passesOn: e.facts.refs.some(ref => /^\.{1,2}\//.test(ref.spec)) && e.facts.exported.size === 0 || e.facts.namespaces.length > 0}]));
   // The file of each name that a package exports. A nested package owns its own files.
   const owners = [...packages.values()].map(p => p.dir).sort((a, b) => b.length - a.length);
   const exportedIn = new Map<string, Map<string, string[]>>();
@@ -145,6 +162,11 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
     exportedIn.set(dir, names);
     for (const name of facts.exported) names.set(name, [...names.get(name) ?? [], file]);
   }
+  // A whole file that a package exports under one name is what an import of that name means.
+  for (const {path: file, facts} of entries) for (const [name, spec] of facts.namespaces) {
+    const dir = owners.find(d => !d || file.startsWith(d + "/")), target = toFile(file, spec);
+    if (dir !== undefined && target) exportedIn.get(dir)?.set(name, [target]);
+  }
   // Published packages point at built files. In a checkout the source stands beside them.
   const within = (dir: string, target: string) => {
     const base = path.join(dir, target), source = base.replace(/(^|\/)(?:dist|lib|build|out)\//, "$1src/");
@@ -154,17 +176,21 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
   return entries.map(({ path: file, hash, facts }) => {
     const deps = new Map<string, string>();
     for (const spec of facts.imports) {
-      // A path from the root of a site: the site's folder is the nearest one above the page that holds the file.
-      const above = (dir: string): string[] => dir === "." ? [""] : [dir, ...above(path.dirname(dir))];
-      const starts = spec.startsWith("/") ? above(path.dirname(file)).map(dir => path.join(dir, spec.slice(1))) : [path.join(path.dirname(file), spec)];
-      const bases = starts.flatMap(base => [base, base + "/index", ...(/\.[cm]?jsx?$/.test(base) ? [base.replace(/jsx?$/, "ts"), base.replace(/jsx?$/, "tsx")] : [])]);
-      const base = starts[0]!;
-      const candidates = /\.py$/i.test(file) ? [base + ".py", base + "/__init__.py"] : bases.flatMap(b => extensions.map(ext => b + ext));
-      const target = candidates.find(p => paths.has(p));
+      const target = toFile(file, spec);
       if (tally) { tally.relative++; if (target) tally.relativeFound++; }
       if (target) deps.set(target, "import");
     }
     for (const {spec, names, all} of facts.refs) {
+      if (/^\.{1,2}\//.test(spec)) {
+        // A file that only passes names on: the import also means the file that declares each of them.
+        const barrel = toFile(file, spec), home = barrel === undefined ? undefined : owners.find(d => !d || barrel.startsWith(d + "/"));
+        const passes = barrel !== undefined && home !== undefined && byPath.get(barrel)?.passesOn;
+        if (passes) for (const imported of names) {
+          const files = exportedIn.get(home!)?.get(imported);
+          if (files && files.length <= 2) for (const provider of files) if (provider !== file && !deps.has(provider)) deps.set(provider, "import");
+        }
+        continue;
+      }
       const [, name, rest = ""] = /^((?:@[^/]+\/)?[^/]+)(\/.*)?$/.exec(spec)!;
       const pkg = packages.get(name!);
       if (tally) tally[pkg ? "workspace" : "outside"]++;

@@ -589,7 +589,7 @@ export function fileEntry(repo: string, name: string) {
     path, hash: node.hash.slice(0, 16),
     symbols: node.symbols.map(symbol => ({...symbol, exported: facts.exported.has(symbol.name), fn: facts.functions.has(symbol.name)})),
     uses: node.imports, usedBy: users.filter(user => !testFile(user.path)), tests: users.filter(user => testFile(user.path)),
-    outside: facts.refs.map(ref => ref.spec).filter(spec => !s.packages.has(/^((?:@[^/]+\/)?[^/]+)/.exec(spec)![1]!)),
+    outside: facts.refs.map(ref => ref.spec).filter(spec => !/^\.{1,2}\//.test(spec) && !s.packages.has(/^((?:@[^/]+\/)?[^/]+)/.exec(spec)![1]!)),
     words: facts.text ? [...facts.text.times].sort((a, b) => b[1] - a[1]).slice(0, 18) : [],
     wordCount: facts.text?.length ?? 0,
   };
