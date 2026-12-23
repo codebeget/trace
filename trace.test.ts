@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { uses } from "./uses.ts";
 import { trace, stats, endTurn, recordComparison, recordUsage } from "./index.ts";
 import { directory } from "./store.ts";
 import { comparisons, recordBenchmark } from "./metrics.ts";
@@ -540,4 +541,30 @@ test("sessions: a request counts once however often it is written, copied or rea
   assert.deepEqual(trail("a1").map(t => t.value), ["reserveBudget", "src/budget.ts", "src/plan.ts"]);
   const kept = readdirSync(directory("sessions")).map(name => readFileSync(join(directory("sessions"), name), "latin1")).join("");
   for (const secret of ["PRIVATE", "9f8e7d6c", "PASSWORD"]) assert.ok(!kept.includes(secret), secret);
+});
+
+test("the uses of a name reach through namespaces, settings and quoted names, and the answer stays short", () => {
+  const {repo, git, put} = setup();
+  put("packages/flow/src/approvals.ts", "// Budget\nexport class Budget {}\n");
+  put("packages/flow/src/index.ts", 'export * as Flow from "./approvals.ts";\n');
+  put("apps/server/src/route.ts", 'import { Flow } from "flow";\nconst x = Flow.Budget;\nconst y = Flow.Budget;\n');
+  put("packages/flow/src/plan.ts", 'import { type Budget } from "./approvals.ts";\n');
+  put("apps/server/test/route.test.ts", 'if (tag === "Budget") {}\n');
+  put("deploy/core.env", "Budget=true\n");
+  put("README.md", "Budget\n");
+  put("apps/server/src/other.ts", "const Budgets = 1;\n");
+  git("add", ".");
+  const text = uses(repo, "Budget");
+  assert.match(text, /^5 files use Budget\. Declared at packages\/flow\/src\/approvals\.ts:2\n/);
+  assert.match(text, /^apps\/server: src\/route\.ts:2 \(2\)$/m);
+  assert.match(text, /^deploy: core\.env:1$/m);
+  assert.match(text, /^tests\napps\/server: test\/route\.test\.ts:1$/m);
+  assert.doesNotMatch(text, /README|other/);
+  assert.equal(uses(repo, "Missing"), "No tracked code or settings file holds the word Missing.");
+  assert.equal(uses(repo, "Budget", "deploy").split("\n").length, 2);
+  for (let i = 0; i < 900; i++) put(`apps/many/src/a-rather-long-file-name-${i}.ts`, "Budget\n");
+  git("add", ".");
+  const many = uses(repo, "Budget"), left = /(\d+) files left out/.exec(many);
+  assert.ok(many.length <= 6000, String(many.length));
+  assert.equal(many.match(/\.(?:ts|env):\d/g)!.length - 1 + Number(left![1]), 905);
 });

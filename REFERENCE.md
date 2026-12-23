@@ -11,6 +11,7 @@
 | `"task description"` | Ranked files, related files, and likely tests. Use `--` before a task that starts with a dash. |
 | `--file trace/index.ts` | The indexed file and nearby dependencies, consumers, and tests. |
 | `--symbol recordUsage` | Exact, case-sensitive definition matches with one-based line numbers. |
+| `--uses recordUsage [folder]` | Every tracked code or settings file that holds the name as a whole word, tests last, in at most 6,000 characters. It reads text, so it also lists another thing with the same name. |
 | `--changes` | Eligible tracked changes against `HEAD`, including deletions, plus untracked files. Before the first commit, all eligible files count as changes. |
 | `--map` | JSON for the full resolved file graph. |
 | `--coverage` | How many files are in the graph, how many imports led to a file, and what was left out and why. Add `--json` for the lists. |

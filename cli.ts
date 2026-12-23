@@ -1,8 +1,10 @@
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { coverage, recordComparison, stats, trace } from "./index.ts";
+import { uses } from "./uses.ts";
 
 const usage = `node trace/run.mjs <repo> [--json | --context] [--limit 8] <task | --file path | --symbol name | --changes | --map | --stats | --coverage>
+node trace/run.mjs <repo> --uses <name> [folder]
 node trace/run.mjs <repo> --dashboard [--port 8766]
 node trace/run.mjs --collect <folder of transcripts>...
 node trace/run.mjs <repo> --source-only [--model MODEL] [--effort LEVEL] [--json] [task or stdin]
@@ -11,7 +13,7 @@ File paths are relative to the Git root. Use -- before tasks beginning with a da
 
 try {
   const { values: v, positionals: [root, ...task] } = parseArgs({allowPositionals: true, options: {
-    file: {type: "string"}, symbol: {type: "string"}, limit: {type: "string"}, changes: {type: "boolean"},
+    file: {type: "string"}, symbol: {type: "string"}, uses: {type: "string"}, limit: {type: "string"}, changes: {type: "boolean"},
     map: {type: "boolean"}, stats: {type: "boolean"}, coverage: {type: "boolean"}, json: {type: "boolean"}, help: {type: "boolean"},
     context: {type:"boolean"}, dashboard: {type:"boolean"}, collect: {type:"boolean"}, port: {type:"string"},
     "source-only": {type:"boolean"}, model: {type:"string"}, effort: {type:"string"},
@@ -19,6 +21,10 @@ try {
   }});
   const operations = [v.dashboard, v.stats, v.coverage, v.pair, v.changes, v.map, v.file, v.symbol, task.length].filter(Boolean);
   if (v.help) console.log(usage);
+  else if (v.uses) {
+    if (!root || task.length > 1 || Object.keys(v).length > 1) throw Error(usage);
+    console.log(uses(root, v.uses, task[0]));
+  }
   else if (v.collect) {
     if (!root || Object.keys(v).length > 1) throw Error(usage);
     const {collect, transcripts} = await import("./sessions.ts");
