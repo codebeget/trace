@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trace · Map</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#17171a;--sub:#55555e;--line:#dfdfe3;--soft:#f4f4f6;--accent:#923451;--good:#326d64}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000;--ink:#f4f4f1;--sub:#b2b2bb;--line:#303034;--soft:#141417;--accent:#f5a0b9;--good:#8fceb9}}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:0 clamp(18px,4vw,68px) 40px;max-width:1580px;color:var(--ink);background:var(--bg);font:14px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p,ol,ul,dl,dd{margin:0;padding:0}
+h1{font-size:clamp(24px,2vw,30px);font-weight:600;letter-spacing:-.035em}
+h2{font-size:17px;font-weight:600;letter-spacing:-.02em}
+h3{font-size:13px;font-weight:500;color:var(--sub)}
+small,.sub{font-size:13px;color:var(--sub)}
+code,.path{font:12.5px/1.5 ui-monospace,"SF Mono",Menlo,monospace}
+a{color:inherit}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{display:flex;align-items:center;gap:22px;min-height:64px;border-bottom:1px solid var(--line)}
+header b{font-size:22px;letter-spacing:-.05em}
+header nav{display:flex;gap:4px}
+header nav a{padding:6px 11px;border-radius:7px;text-decoration:none;color:var(--sub)}
+header nav a:hover{background:var(--soft);color:var(--ink)}
+header nav a[aria-current]{color:var(--ink);background:var(--soft);font-weight:600}
+header small{margin-left:auto}
+section{margin-top:30px}
+.lede{max-width:92ch;color:var(--sub);margin-top:6px}
+#stages{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin-top:16px;border-block:1px solid var(--line);list-style:none}
+#stages li{position:relative;padding:16px 18px 16px 0}
+#stages li+li{padding-left:22px;border-left:1px solid var(--line)}
+#stages li+li::before{content:"›";position:absolute;left:-6px;top:15px;width:11px;text-align:center;background:var(--bg);color:var(--sub)}
+#stages strong{display:block;font-size:clamp(22px,2.1vw,32px);font-weight:600;letter-spacing:-.04em;line-height:1.3}
+#stages p{font-size:13px;color:var(--sub);margin-top:4px;overflow-wrap:anywhere}
+#stages p b{color:var(--ink);font-weight:500}
+.bar{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+#find{flex:1;min-width:240px;max-width:520px;padding:8px 11px;border:1px solid #85858e;border-radius:7px;background:var(--bg)}
+#hits{list-style:none;margin-top:6px;max-width:760px;max-height:232px;overflow:auto}
+#hits button{display:flex;gap:12px;width:100%;padding:6px 9px;border:0;border-radius:6px;background:none;text-align:left;cursor:pointer}
+#hits button:hover{background:var(--soft)}
+#hits small{margin-left:auto;white-space:nowrap}
+#chart{margin-top:10px;border-block:1px solid var(--line)}
+svg{display:block}
+.node rect{fill:var(--soft);stroke:var(--line)}
+.node text{fill:var(--ink);font-size:12px}
+.node text.n{fill:var(--sub);text-anchor:end}
+.node{cursor:pointer}
+.node:hover rect,.node.on rect{stroke:var(--ink)}
+.node.picked rect{stroke:var(--accent);stroke-width:2}
+.link{fill:none;stroke:var(--sub);opacity:.16}
+.dim .link{opacity:.04}
+.dim .node{opacity:.32}
+.dim .node.on,.dim .node.picked{opacity:1}
+.dim .link.on{opacity:.85;stroke:var(--accent)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr);gap:0 28px;margin-top:14px}
+.cols>div{min-width:0}
+.list{list-style:none;margin-top:8px;max-height:420px;overflow:auto;border-top:1px solid var(--line)}
+.list li{border-bottom:1px solid var(--line)}
+.list button{display:flex;gap:10px;align-items:baseline;width:100%;padding:7px 2px;border:0;background:none;text-align:left;cursor:pointer}
+.list button:hover{background:var(--soft)}
+.list .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.list small{margin-left:auto;white-space:nowrap}
+.empty{padding:10px 0;color:var(--sub);font-size:13px}
+#card{border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+#card h2{overflow-wrap:anywhere}
+#card dl{display:grid;grid-template-columns:auto 1fr;gap:5px 16px;margin-top:12px;font-size:13px}
+#card dt{color:var(--sub)}
+#symbols{list-style:none;margin-top:12px;columns:2;column-gap:22px;font-size:13px}
+#symbols li{display:flex;gap:8px;break-inside:avoid;padding:2px 0;min-width:0;white-space:nowrap}
+#symbols code{overflow:hidden;text-overflow:ellipsis;min-width:0}
+#symbols small{margin-left:auto}
+.tag{font-size:11px;padding:0 5px;border:1px solid var(--line);border-radius:4px;color:var(--sub)}
+#words{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
+#words span{font-size:12px;padding:1px 7px;border-radius:9px;background:var(--soft)}
+@media(max-width:1100px){#stages{grid-template-columns:repeat(3,1fr)}#stages li:nth-child(4){border-left:0;padding-left:0}#stages li:nth-child(4)::before{content:none}#stages li:nth-child(n+4){border-top:1px solid var(--line)}.cols{grid-template-columns:1fr}}
+</style>
+<header>
+  <b>Trace</b>
+  <nav aria-label="Pages"><a href="/map" aria-current="page">Map</a><a href="/">Runs</a><a href="/compare">With and without</a></nav>
+  <small id="where" role="status">Reading the map…</small>
+</header>
+<main>
+  <section aria-labelledby="t1">
+    <h1 id="t1">How this working tree became a graph</h1>
+    <p class="lede">Every number is from the last scan of this folder. Trace reads no compiler and runs no code: it lists the files that Git knows, reads the source among them, notes what each file declares and imports, and joins an import to the file that it means.</p>
+    <ol id="stages"></ol>
+  </section>
+  <section aria-labelledby="t2">
+    <h2 id="t2">Packages and the links between them</h2>
+    <p class="lede">A box is a package, or a top folder that belongs to none. A line runs down from a package to one that it imports, so what everything rests on stands at the bottom. Point at a box to see its links. Select it to list its files.</p>
+    <div id="chart" role="group" aria-label="Packages of the working tree and their imports"></div>
+    <p class="sub" id="apart" style="margin-top:8px"></p>
+  </section>
+  <section aria-labelledby="t3">
+    <h2 id="t3">One file in the index</h2>
+    <p class="lede">The index keeps facts and no source text: the names a file declares with their lines, the files it imports, and how often each word occurs. What uses a file is found by reading the links backwards.</p>
+    <div class="bar"><input id="find" type="search" placeholder="Find a file by a part of its path" aria-label="Find a file" autocomplete="off"><small id="group"></small></div>
+    <ul id="hits"></ul>
+    <div class="cols">
+      <div><h3 id="h-uses">It uses</h3><ul class="list" id="uses"></ul></div>
+      <div id="card"><p class="empty">Select a package above, or find a file.</p></div>
+      <div><h3 id="h-used">Used by</h3><ul class="list" id="used"></ul></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const safe = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const num = value => Number(value).toLocaleString('en-US')
+const share = (part, whole) => whole ? (100 * part / whole).toFixed(1) + '%' : 'none'
+const size = bytes => bytes > 1e6 ? (bytes / 1e6).toFixed(1) + ' MB' : Math.round(bytes / 1e3) + ' kB'
+let map, picked
+
+function stages() {
+  const s = map.stages, left = Object.entries(s.notSource)
+  const rule = s.notSource['left out by its path'] ?? 0
+  const kinds = left.filter(([kind]) => kind !== 'left out by its path').slice(0, 4).map(([kind, n]) => `${num(n)} ${safe(kind)}`).join(', ')
+  const cells = [
+    ['Files in the tree', num(s.found), `tracked by Git or new, and not ignored`],
+    ['Source files', num(s.source), `<b>${num(s.found - s.source)}</b> are left out: ${kinds}${rule ? `, and ${num(rule)} by a rule of the path (fixtures, built files, names like credentials)` : ''}`],
+    ['Read', num(s.read), `<b>${num(s.opened)}</b> opened in this scan, the rest looked unchanged${s.unread ? `. <b>${num(s.unread)}</b> passed over: too large, binary, a link or unreadable` : ''}`],
+    ['Facts', num(s.symbols), `declarations, <b>${num(s.exported)}</b> of them exported, in <b>${num(s.packages)}</b> packages. ${num(s.words)} word counts`],
+    ['Links', num(s.links), `<b>${share(s.imports.relativeFound, s.imports.relative)}</b> of ${num(s.imports.relative)} file imports and <b>${share(s.imports.workspaceFound, s.imports.workspace)}</b> of ${num(s.imports.workspace)} package imports led to a file. ${num(s.imports.outside)} imports of outside packages are not followed`],
+    ['Index', size(map.indexBytes), `on disk for this tree. This scan took <b>${num(Math.round(map.scanMs))} ms</b>`],
+  ]
+  $('stages').innerHTML = cells.map(([name, value, note]) => `<li><h3>${name}</h3><strong>${value}</strong><p>${note}</p></li>`).join('')
+}
+
+function chart() {
+  const out = new Map(), weight = new Map(), linked = new Set()
+  for (const [from, to, n] of map.edges) {
+    out.set(from, [...out.get(from) ?? [], to])
+    weight.set(from, (weight.get(from) ?? 0) + n); weight.set(to, (weight.get(to) ?? 0) + n)
+    linked.add(from); linked.add(to)
+  }
+  // A package's column is the longest chain of imports below it. A circle of imports is cut where it closes.
+  const rank = new Map()
+  const depth = (dir, path) => {
+    if (rank.has(dir)) return rank.get(dir)
+    if (path.has(dir)) return 0
+    path.add(dir)
+    let most = 0
+    for (const next of out.get(dir) ?? []) most = Math.max(most, 1 + depth(next, path))
+    path.delete(dir); rank.set(dir, most)
+    return most
+  }
+  const groups = map.groups.filter(g => linked.has(g.dir))
+  for (const g of groups) depth(g.dir, new Set())
+  // Layers from top to bottom: what nothing imports stands at the top, what everything rests on at the bottom.
+  // A layer wraps into lines, so the chart is as wide as the page and never scrolls sideways.
+  const top = Math.max(0, ...rank.values()), W = 172, H = 26, GAP = 8, LAYER = 30
+  const width = Math.max(720, $('chart').clientWidth), perLine = Math.max(1, Math.floor((width + GAP) / (W + GAP)))
+  const layers = Array.from({length: top + 1}, () => [])
+  for (const g of groups) layers[top - rank.get(g.dir)].push(g)
+  const at = new Map()
+  let y = 8
+  for (const layer of layers) {
+    layer.sort((a, b) => (weight.get(b.dir) ?? 0) - (weight.get(a.dir) ?? 0))
+    for (let start = 0; start < layer.length; start += perLine) {
+      const line = layer.slice(start, start + perLine), left = (width - (line.length * (W + GAP) - GAP)) / 2
+      line.forEach((g, n) => at.set(g.dir, {x: Math.round(left + n * (W + GAP)), y}))
+      y += H + GAP
+    }
+    y += LAYER - GAP
+  }
+  const height = y - LAYER + 8
+  const curve = ([from, to, n]) => {
+    const a = at.get(from), b = at.get(to), x1 = a.x + W / 2, x2 = b.x + W / 2
+    // A link runs down from the box that imports. One that closes a circle of imports runs back up.
+    const down = b.y > a.y, y1 = down ? a.y + H : a.y, y2 = down ? b.y : b.y + H, bend = Math.max(18, Math.abs(y2 - y1) / 2) * (down ? 1 : -1)
+    return `<path class="link" data-from="${safe(from)}" data-to="${safe(to)}" stroke-width="${(1 + Math.log2(n) / 2).toFixed(1)}" d="M${x1} ${y1}C${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}"/>`
+  }
+  const label = g => g.name.length > 21 ? g.name.slice(0, 20) + '…' : g.name
+  const box = g => { const p = at.get(g.dir)
+    return `<g class="node" tabindex="0" role="button" data-dir="${safe(g.dir)}" aria-label="${safe(g.name)}: ${g.files} files, ${g.tests} tests" transform="translate(${p.x} ${p.y})"><title>${safe(g.name)} · ${safe(g.dir || 'top folder')}</title><rect width="${W}" height="${H}" rx="6"/><text x="9" y="17">${safe(label(g))}</text><text class="n" x="${W - 8}" y="17">${g.files}</text></g>` }
+  $('chart').innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${groups.length} packages and ${map.edges.length} links between them">${map.edges.map(curve).join('')}${groups.map(box).join('')}</svg>`
+  const alone = map.groups.filter(g => !linked.has(g.dir))
+  $('apart').innerHTML = alone.length ? 'With no link to another package: ' + alone.map(g => `<button class="tag" data-dir="${safe(g.dir)}" style="cursor:pointer;background:none">${safe(g.name)} ${g.files + g.tests}</button>`).join(' ') : ''
+  const svg = $('chart').firstChild
+  const light = dir => {
+    svg.classList.toggle('dim', dir !== undefined)
+    for (const el of svg.querySelectorAll('.on')) el.classList.remove('on')
+    if (dir === undefined) return
+    for (const link of svg.querySelectorAll('.link')) if (link.dataset.from === dir || link.dataset.to === dir) {
+      link.classList.add('on')
+      svg.querySelector(`.node[data-dir="${CSS.escape(link.dataset.from === dir ? link.dataset.to : link.dataset.from)}"]`)?.classList.add('on')
+    }
+    svg.querySelector(`.node[data-dir="${CSS.escape(dir)}"]`)?.classList.add('on')
+  }
+  svg.addEventListener('pointerover', e => { const node = e.target.closest('.node'); if (node) light(node.dataset.dir) })
+  svg.addEventListener('pointerleave', () => light(picked))
+  svg.addEventListener('focusin', e => { const node = e.target.closest('.node'); if (node) light(node.dataset.dir) })
+  const choose = e => { const node = e.target.closest('[data-dir]'); if (node && (e.type === 'click' || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); group(node.dataset.dir) } }
+  for (const el of [svg, $('apart')]) { el.addEventListener('click', choose); el.addEventListener('keydown', choose) }
+}
+
+const row = (file, note) => `<li><button data-path="${safe(file.path)}"><span class="path" title="${safe(file.path)}">${safe(file.path)}</span><small>${note}</small></button></li>`
+
+function group(dir) {
+  picked = dir
+  const svg = $('chart').firstChild
+  for (const el of svg.querySelectorAll('.picked')) el.classList.remove('picked')
+  svg.querySelector(`.node[data-dir="${CSS.escape(dir)}"]`)?.classList.add('picked')
+  const g = map.groups.find(g => g.dir === dir), files = map.files.filter(f => f.group === dir).sort((a, b) => b.usedBy - a.usedBy || a.path.localeCompare(b.path))
+  $('group').textContent = `${g.name}: ${g.files} files, ${g.tests} tests, ${g.inside} links inside`
+  $('hits').innerHTML = files.slice(0, 60).map(f => row(f, `used by ${f.usedBy} · uses ${f.uses}`)).join('') + (files.length > 60 ? `<li class="empty">${files.length - 60} more. Type a part of the path to find one.</li>` : '')
+  $('find').value = ''
+}
+
+async function open(path) {
+  const response = await fetch('/api/file?path=' + encodeURIComponent(path), {cache: 'no-store'})
+  if (!response.ok) { $('card').innerHTML = `<p class="empty">${safe(path)} is not in the index.</p>`; return }
+  const f = await response.json()
+  history.replaceState(null, '', '#' + encodeURIComponent(path))
+  const list = (id, rows, none) => $(id).innerHTML = rows.length ? rows.map(r => row(r, safe(r.via === 'import' ? 'import' : r.test ? 'test' : 'global ' + r.via))).join('') : `<li class="empty">${none}</li>`
+  list('uses', f.uses, 'It imports no file of this tree.')
+  list('used', [...f.usedBy, ...f.tests.map(t => ({...t, test: true, via: 'test'}))], 'No file of this tree imports it.')
+  $('h-uses').textContent = `It uses ${f.uses.length}`
+  $('h-used').textContent = `Used by ${f.usedBy.length}, tested by ${f.tests.length}`
+  $('card').innerHTML = `<h2 class="path">${safe(f.path)}</h2>
+    <dl><dt>Content hash</dt><dd><code>${safe(f.hash)}</code></dd><dt>Words counted</dt><dd>${num(f.wordCount)}</dd>
+    <dt>Outside packages</dt><dd>${f.outside.length ? f.outside.map(safe).join(', ') : 'none'}</dd></dl>
+    <h3 style="margin-top:14px">Declares ${f.symbols.length}</h3>
+    <ul id="symbols">${f.symbols.slice(0, 80).map(s => `<li><code>${safe(s.name)}</code>${s.exported ? '<span class="tag">exported</span>' : ''}${s.fn ? '<span class="tag">function</span>' : ''}<small>line ${s.line}</small></li>`).join('') || '<li class="empty">Nothing that the reader recognises.</li>'}</ul>
+    <h3 style="margin-top:14px">Its most frequent words, as the search ranks by them</h3>
+    <div id="words">${f.words.map(([word, n]) => `<span>${safe(word)} ${n}</span>`).join('') || '<span>A test file: its words are not ranked.</span>'}</div>`
+}
+
+function find() {
+  const text = $('find').value.trim().toLowerCase()
+  if (!text) return picked === undefined ? $('hits').replaceChildren() : group(picked)
+  const hits = map.files.filter(f => f.path.toLowerCase().includes(text)).sort((a, b) => b.usedBy - a.usedBy).slice(0, 14)
+  $('hits').innerHTML = hits.map(f => row(f, `used by ${f.usedBy} · uses ${f.uses}`)).join('') || '<li class="empty">No file has that in its path.</li>'
+}
+
+document.addEventListener('click', e => { const button = e.target.closest('[data-path]'); if (button) open(button.dataset.path) })
+$('find').addEventListener('input', find)
+addEventListener('hashchange', () => { const path = decodeURIComponent(location.hash.slice(1)), file = map?.files.find(f => f.path === path); if (file) { group(file.group); open(path) } })
+
+fetch('/api/map', {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject()).then(data => {
+  map = data
+  $('where').textContent = `${map.name} · commit ${map.revision || 'none yet'} · snapshot ${map.snapshot}`
+  stages(); chart()
+  const start = decodeURIComponent(location.hash.slice(1))
+  const first = map.files.find(f => f.path === start) ?? [...map.files].sort((a, b) => b.usedBy - a.usedBy)[0]
+  if (first) { group(first.group); open(first.path) }
+}).catch(() => { $('where').textContent = 'The map could not be read. Is this folder a Git working tree?' })
+</script>
+</html>

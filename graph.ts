@@ -86,7 +86,8 @@ export function analyze(name: string, text: string) {
           symbols.push({name: key!, line});
         } else if (!set) uses.add(key!);
       }
-      const d = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|(?:const\s+)?enum|type|const|let|var)\s+([\w$]+)/.exec(s);
+      // `type Name,` inside the braces of an import names a type and declares nothing.
+      const d = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|(?:const\s+)?enum|type(?=\s+[\w$]+\s*[=<])|const|let|var)\s+([\w$]+)/.exec(s);
       if (d) symbols.push({ name: d[1]!, line });
       if (d && /^\s*export\b/.test(s)) exported.add(d[1]!);
       if (!script) continue;

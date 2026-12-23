@@ -448,6 +448,9 @@ test("review of 23 December 2026: a named file beside a named function, names of
   const links = trace(repo, {map:true}).files.find(f => f.path === "apps/web/page.ts")!.imports.map((link: {path:string}) => link.path).sort();
   assert.deepEqual(links, ["apps/web/Button.tsx", "packages/core/src/csv.ts", "packages/core/src/features/tax.ts", "packages/core/src/orders.ts"]);
   assert.deepEqual(trace(repo, {symbol:"afterPattern"}).files.map(f => f.line), [5]);
+  put("packages/core/src/kinds.ts", "export type Kind<T> = T;\nexport type Plain = 1;");
+  put("apps/web/kinds.ts", 'import {\n  type Kind,\n  type Plain,\n} from "@shop/core";');
+  for (const name of ["Kind", "Plain"]) assert.deepEqual(trace(repo, {symbol: name}).files.map(f => f.path), ["packages/core/src/kinds.ts"]);
   for (const name of ["awsCredentials.ts", "dbSecrets.ts"]) put(name, "export const SENSITIVE = 1");
   assert.deepEqual(trace(repo, {symbol:"SENSITIVE"}).files, []);
 });
