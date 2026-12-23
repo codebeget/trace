@@ -1,5 +1,5 @@
 import { hash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { serialize, deserialize } from "node:v8";
@@ -22,6 +22,10 @@ export function directory(root: string) {
 export type Seen = {size: bigint; mtime: bigint; ctime: bigint; ino: bigint; hash: string};
 type Index = { entries: Map<string, Facts>; seen?: Map<string, Seen>; revision?: string; history?: readonly PastChange[] };
 const CACHE = "index-v10.bin";
+
+export const indexBytes = (dir: string) => {
+  try { return statSync(join(dir, CACHE)).size; } catch { return 0; }
+};
 
 export function readIndex(dir: string): Index {
   try {

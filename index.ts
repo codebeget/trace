@@ -5,7 +5,7 @@ import { past, type PastChange } from "./history.ts";
 import { predict } from "./predict.ts";
 import { countWords } from "./text.ts";
 import { analyze, connect, directTests, eligible, manifest, maskLiterals, testFile, type Entry, type Graph, type Packages, type Tally } from "./graph.ts";
-import { digest, directory, readIndex, saveIndex, type Seen } from "./store.ts";
+import { digest, directory, indexBytes, readIndex, saveIndex, type Seen } from "./store.ts";
 import { attempt, attempts, confidence, finish, pair, record, runs, type Metrics, type Turn } from "./metrics.ts";
 
 export { directTests };
@@ -29,6 +29,8 @@ export interface Hit {
 
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], {
   maxBuffer: 64 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  // Git can wait for a lock or a helper. A caller with a deadline, such as a hook, must get an error instead.
+  timeout: 10_000, killSignal: "SIGKILL",
 });
 export const top = (root: string) => realpathSync.native(git(root, "rev-parse", "--show-toplevel").replace(/\n$/, ""));
 const list = (root: string, ...args: string[]) => git(root, ...args).split("\0").filter(eligible);
@@ -100,11 +102,12 @@ function workspace(root: string, manifests: string[]) {
   return {packages, keys};
 }
 
-function scan(root: string, dir: string, mode: string, metrics: Metrics) {
+function scan(root: string, dir: string, mode: string, metrics: Metrics, tally?: Tally) {
   const cached = readIndex(dir);
   const revision = head(root);
-  const {names, manifests, ignored} = candidates(root);
+  const {names, manifests, ignored, present: all} = candidates(root);
   const {packages, keys} = workspace(root, manifests);
+  const unread: string[] = [];
   const files: Entry[] = [], entries = new Map<string, Entry["facts"]>();
   // Reading and hashing every file was a third of a warm scan. A file that looks as it did is not opened.
   const started = Date.now(), before = cached.seen ?? new Map<string, Seen>(), seen = new Map<string, Seen>();
@@ -128,7 +131,7 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics) {
     const hash = same ? known.hash : file?.hash ?? "";
     if (same) seen.set(path, known);
     else if (now) { seen.set(path, {...now, hash}); restamped++; }
-    if (!hash) { metrics.skipped++; continue; }
+    if (!hash) { metrics.skipped++; unread.push(path); continue; }
     metrics.bytes += file ? file.bytes.length : Number(now!.size);
     const key = path + "\0" + hash;
     const prior = cached.entries.get(key);
@@ -189,9 +192,9 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics) {
     } catch { /* It provided nothing that a file could use. */ }
     removed.set(path, provides);
   }
-  const graph = connect(files, removed, packages);
+  const graph = connect(files, removed, packages, tally);
   metrics.edges = graph.reduce((n, f) => n + f.imports.length, 0);
-  return { hash, revision, files, graph, changed: [...changes].sort(), history: cached.history ?? [] };
+  return { hash, revision, files, graph, changed: [...changes].sort(), history: cached.history ?? [], packages, all, unread, manifests };
 }
 
 function head(root: string) {
@@ -515,26 +518,80 @@ export function trace(repo: string, q: Query, origin: Origin = {source: "library
   }
 }
 
+// What a file is left out for, when it is not source that the graph reads.
+const kindOf = (path: string) => /\.(?:[cm]?[jt]sx?|sql|css|html?|py|go|rs|java|kt|rb|cs|swift)$/i.test(path) ? "left out by its path" : (/\.[\w-]+$/.exec(path)?.[0] ?? "no extension").toLowerCase();
+
+function survey(repo: string) {
+  const root = top(repo), dir = directory(root), metrics = metricsFor("library", "map");
+  const tally: Tally = {relative: 0, relativeFound: 0, workspace: 0, workspaceFound: 0, outside: 0};
+  const start = performance.now(), scanned = scan(root, dir, "map", metrics, tally);
+  const others = new Map<string, number>();
+  for (const path of scanned.all) if (!eligible(path)) others.set(kindOf(path), (others.get(kindOf(path)) ?? 0) + 1);
+  return {root, dir, metrics, tally, ms: elapsed(start), ...scanned, notSource: Object.fromEntries([...others].sort((a, b) => b[1] - a[1]))};
+}
+
 // How much of the working tree the graph holds, and why the rest is left out. Read it before trusting a "no callers" answer.
 export function coverage(repo: string) {
-  const root = top(repo), {names, manifests, present} = candidates(root);
-  const entries: Entry[] = [], unread: string[] = [], others = new Map<string, number>();
-  for (const path of names) {
-    const file = read(root, path);
-    if (file) entries.push({path, hash: file.hash, facts: analyze(path, file.bytes.toString())});
-    else unread.push(path);
-  }
-  for (const path of present) if (!eligible(path)) {
-    const kind = /\.(?:[cm]?[jt]sx?|sql|css|html?|py|go|rs|java|kt|rb|cs|swift)$/i.test(path) ? "left out by its path" : (/\.[\w-]+$/.exec(path)?.[0] ?? "no extension").toLowerCase();
-    others.set(kind, (others.get(kind) ?? 0) + 1);
-  }
-  const tally: Tally = {relative: 0, relativeFound: 0, workspace: 0, workspaceFound: 0, outside: 0};
-  const graph = connect(entries, new Map(), workspace(root, manifests).packages, tally);
-  const linked = new Set(graph.flatMap(file => file.imports.length ? [file.path, ...file.imports.map(link => link.path)] : []));
+  const s = survey(repo);
+  const linked = new Set(s.graph.flatMap(file => file.imports.length ? [file.path, ...file.imports.map(link => link.path)] : []));
   return {
-    files: present.length, indexed: entries.length, unread, notSource: Object.fromEntries([...others].sort((a, b) => b[1] - a[1])),
-    packages: manifests.length, links: graph.reduce((n, file) => n + file.imports.length, 0), imports: tally,
-    alone: entries.filter(e => !linked.has(e.path)).map(e => e.path),
+    files: s.all.length, indexed: s.files.length, unread: s.unread, notSource: s.notSource,
+    packages: s.manifests.length, links: s.metrics.edges, imports: s.tally,
+    alone: s.files.filter(e => !linked.has(e.path)).map(e => e.path),
+  };
+}
+
+/** The whole map for a reader: each stage of the scan in numbers, the packages with the links between them, and every file. */
+export function atlas(repo: string) {
+  const s = survey(repo);
+  const homes = [...s.packages].map(([name, {dir}]) => ({name, dir})).filter(home => home.dir).sort((a, b) => b.dir.length - a.dir.length);
+  // A file belongs to the deepest package around it, and outside every package to its top folder.
+  const groupOf = (path: string) => homes.find(home => path.startsWith(home.dir + "/")) ?? {name: path.includes("/") ? path.split("/")[0]! : "(top)", dir: path.includes("/") ? path.split("/")[0]! : ""};
+  const groups = new Map<string, {name: string; dir: string; files: number; tests: number; inside: number}>();
+  const between = new Map<string, number>(), usedBy = new Map<string, number>(), home = new Map<string, string>();
+  for (const {path} of s.graph) {
+    const group = groupOf(path), row = groups.get(group.dir) ?? {...group, files: 0, tests: 0, inside: 0};
+    groups.set(group.dir, row);
+    home.set(path, group.dir);
+    if (testFile(path)) row.tests++; else row.files++;
+  }
+  for (const file of s.graph) for (const link of file.imports) {
+    usedBy.set(link.path, (usedBy.get(link.path) ?? 0) + 1);
+    const from = home.get(file.path)!, to = home.get(link.path);
+    if (to === undefined) continue;
+    if (from === to) groups.get(from)!.inside++;
+    else between.set(from + "\0" + to, (between.get(from + "\0" + to) ?? 0) + 1);
+  }
+  const facts = new Map(s.files.map(e => [e.path, e.facts]));
+  return {
+    name: posix.basename(s.root), revision: s.revision.slice(0, 12), snapshot: s.hash.slice(0, 12), scanMs: s.ms, indexBytes: indexBytes(s.dir),
+    stages: {
+      found: s.all.length, source: s.files.length + s.unread.length, notSource: s.notSource, read: s.files.length, unread: s.unread.length,
+      opened: s.metrics.opened ?? 0, reused: s.metrics.reused, bytes: s.metrics.bytes, packages: s.packages.size,
+      symbols: s.graph.reduce((n, file) => n + file.symbols.length, 0), exported: s.files.reduce((n, e) => n + e.facts.exported.size, 0),
+      functions: s.files.reduce((n, e) => n + e.facts.functions.size, 0), words: s.files.reduce((n, e) => n + (e.facts.text?.times.size ?? 0), 0),
+      imports: s.tally, links: s.metrics.edges,
+    },
+    groups: [...groups.values()],
+    edges: [...between].map(([key, links]) => [...key.split("\0"), links] as [string, string, number]),
+    files: s.graph.map(file => ({path: file.path, group: home.get(file.path)!, uses: file.imports.length, usedBy: usedBy.get(file.path) ?? 0,
+      symbols: file.symbols.length, test: testFile(file.path), words: facts.get(file.path)?.text?.length ?? 0})),
+  };
+}
+
+/** One file as the index holds it: what it declares, what it uses, what uses it, and its words. No source text. */
+export function fileEntry(repo: string, name: string) {
+  const s = survey(repo), path = posix.normalize(name);
+  const node = s.graph.find(file => file.path === path), facts = s.files.find(e => e.path === path)?.facts;
+  if (!node || !facts) return;
+  const users = s.graph.flatMap(file => file.imports.filter(link => link.path === path).map(link => ({path: file.path, via: link.via})));
+  return {
+    path, hash: node.hash.slice(0, 16),
+    symbols: node.symbols.map(symbol => ({...symbol, exported: facts.exported.has(symbol.name), fn: facts.functions.has(symbol.name)})),
+    uses: node.imports, usedBy: users.filter(user => !testFile(user.path)), tests: users.filter(user => testFile(user.path)),
+    outside: facts.refs.map(ref => ref.spec).filter(spec => !s.packages.has(/^((?:@[^/]+\/)?[^/]+)/.exec(spec)![1]!)),
+    words: facts.text ? [...facts.text.times].sort((a, b) => b[1] - a[1]).slice(0, 18) : [],
+    wordCount: facts.text?.length ?? 0,
   };
 }
 

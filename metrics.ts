@@ -107,8 +107,10 @@ const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) 
 
 type Timing = {clientMs: number; hookMs: number; toolMs: number; overlapMs: number; queryMs: number; readBytes: number}
   & ({firstTokenMs: number; streamingMs: number} | {firstTokenMs?: never; streamingMs?: never});
+// `cost` is what the harness itself reports for the run, in US dollars. `score` is how good the answer was, from 0 to 1,
+// where a grader can say more than passed or failed.
 type TaskRun = {ms: number; input: number; cached: number; output: number; tools?: number; passed: boolean; timing?: Timing;
-  requests?: number; first?: Metrics["first"]};
+  requests?: number; first?: Metrics["first"]; cost?: number; score?: number};
 export type Comparison = {
   at: number; task: string; model: string; snapshot: string; without: TaskRun; with: TaskRun;
   treatment?: string; controls?: {name: string; run: TaskRun}[];
@@ -119,14 +121,15 @@ export function recordBenchmark(dir: string, comparison: Comparison) {
   const {at, task, model, snapshot} = comparison;
   if (!count(at) || at > 8.64e15 || ![task, model, snapshot].every(s => typeof s === "string" && s.trim() && s.length <= 512))
     throw Error("Expected timestamp, task, model and snapshot");
-  const validate = ({ms,input,cached,output,tools,passed,timing,first,requests}: TaskRun) => {
+  const validate = ({ms,input,cached,output,tools,passed,timing,first,requests,cost,score}: TaskRun) => {
     if (!Number.isFinite(ms) || ms < 0 || ![input,cached,output].every(count) || cached > input ||
-        (tools !== undefined && !count(tools)) || typeof passed !== "boolean") throw Error("Invalid task measurements");
+        (tools !== undefined && !count(tools)) || typeof passed !== "boolean" || (requests !== undefined && !count(requests)) ||
+        (cost !== undefined && !(Number.isFinite(cost) && cost >= 0)) || (score !== undefined && !(score >= 0 && score <= 1))) throw Error("Invalid task measurements");
     if (first && (!count(requests) || !requests || !count(first.input) || !count(first.cached) ||
         first.cached > first.input || first.cached > cached || first.input-first.cached > input-cached ||
         (requests === 1 && (first.input !== input || first.cached !== cached)))) throw Error("Invalid first request");
-    const run = {ms,input,cached,output,tools,passed,
-      ...(first ? {requests,first:{input:first.input,cached:first.cached}} : {})};
+    const run = {ms,input,cached,output,tools,passed,cost,score,
+      ...(first ? {requests,first:{input:first.input,cached:first.cached}} : requests !== undefined ? {requests} : {})};
     if (!timing) return run;
     const {clientMs,hookMs,toolMs,overlapMs,queryMs,readBytes,firstTokenMs,streamingMs} = timing;
     const measured = firstTokenMs !== undefined || streamingMs !== undefined;

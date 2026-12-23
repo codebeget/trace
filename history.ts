@@ -18,7 +18,7 @@ export function past(root: string, revision: string): readonly PastChange[] {
   const log = execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", "log",
     "--no-merges", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-show-signature",
     "--name-only", "-z", "--format=%x00@%s", "-n", "1500", "--end-of-options", revision, "--"],
-    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000, killSignal: "SIGKILL" });
   return ("\0" + log).split("\0\0@").slice(1).flatMap(entry => {
     const [subject, ...paths] = entry.split("\0");
     if (paths[0]) paths[0] = paths[0].replace(/^\n/, "");
