@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync }
 import { past, type PastChange } from "./history.ts";
 import { predict } from "./predict.ts";
 import { countWords } from "./text.ts";
-import { analyze, connect, directTests, eligible, maskLiterals, testFile, type Entry, type Graph } from "./graph.ts";
+import { analyze, connect, directTests, eligible, manifest, maskLiterals, testFile, type Entry, type Graph, type Packages } from "./graph.ts";
 import { digest, directory, readIndex, saveIndex } from "./store.ts";
 import { attempt, confidence, finish, pair, record, runs, type Metrics, type Turn } from "./metrics.ts";
 
@@ -49,15 +49,46 @@ function read(root: string, name: string) {
 }
 
 function candidates(root: string) {
-  const ignored = new Set(list(root, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard"));
-  const names = [...new Set(list(root, "ls-files", "-z", "--others", "--cached", "--exclude-standard"))].filter(p => !ignored.has(p)).sort();
-  return {names, ignored};
+  const all = (...args: string[]) => git(root, "ls-files", "-z", ...args, "--exclude-standard").split("\0").filter(Boolean);
+  const ignored = new Set(all("--cached", "--ignored"));
+  const present = [...new Set(all("--others", "--cached"))].filter(p => !ignored.has(p)).sort();
+  return {names: present.filter(eligible), manifests: present.filter(manifest), ignored};
+}
+
+// The packages of the working tree, by the name that code imports them under.
+function workspace(root: string, manifests: string[]) {
+  const packages: Packages = new Map(), keys: string[] = [];
+  const pick = (value: unknown): string | undefined => typeof value === "string" ? value : value && typeof value === "object"
+    ? pick(Object.entries(value).find(([k]) => ["types", "import", "default", "require"].includes(k))?.[1] ?? Object.values(value)[0]) : undefined;
+  for (const path of manifests) {
+    const file = read(root, path);
+    if (!file) continue;
+    keys.push(path + "\0" + file.hash);
+    try {
+      const {name, exports, types, module, main} = JSON.parse(file.bytes.toString());
+      if (typeof name !== "string") continue;
+      const targets = new Map<string, string>();
+      if (exports && typeof exports === "object" && Object.keys(exports).every(k => k.startsWith("."))) {
+        for (const [key, value] of Object.entries(exports)) {
+          const target = pick(value);
+          if (target) targets.set(key, target);
+        }
+      } else {
+        const target = pick(exports) ?? [types, module, main].find(v => typeof v === "string");
+        if (target) targets.set(".", target);
+      }
+      const dir = posix.dirname(path);
+      packages.set(name, {dir: dir === "." ? "" : dir, targets});
+    } catch { /* A manifest that is being edited. Its imports stay unresolved until it parses. */ }
+  }
+  return {packages, keys};
 }
 
 function scan(root: string, dir: string, mode: string, metrics: Metrics) {
   const cached = readIndex(dir);
   const revision = head(root);
-  const {names, ignored} = candidates(root);
+  const {names, manifests, ignored} = candidates(root);
+  const {packages, keys} = workspace(root, manifests);
   const files: Entry[] = [], entries = new Map<string, Entry["facts"]>();
   for (const path of names) {
     const file = read(root, path);
@@ -72,7 +103,7 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics) {
     files.push({path, hash, facts});
   }
   metrics.total = files.length;
-  const hash = digest([...entries.keys()].join("\0"));
+  const hash = digest([...entries.keys(), ...keys].join("\0"));
   metrics.snapshot = hash.slice(0, 16);
   const present = new Set(files.map(f => f.path));
   const key = digest([revision, ...present].join("\0"));
@@ -116,7 +147,7 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics) {
     }
     removed.set(path, provides);
   }
-  const graph = connect(files, removed);
+  const graph = connect(files, removed, packages);
   metrics.edges = graph.reduce((n, f) => n + f.imports.length, 0);
   return { hash, revision, files, graph, changed: [...changes].sort(), history: cached.history ?? [] };
 }

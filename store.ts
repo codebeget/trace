@@ -19,7 +19,7 @@ export function directory(root: string) {
 }
 
 type Index = { entries: Map<string, Facts>; revision?: string; history?: readonly PastChange[] };
-const CACHE = "index-v8.bin";
+const CACHE = "index-v9.bin";
 
 export function readIndex(dir: string): Index {
   try {

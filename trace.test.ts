@@ -286,3 +286,26 @@ test("direct test imports exclude indirect paths, self-links and repeated import
   assert.deepEqual(run?.first,{input:50,cached:0});
   assert.equal(run?.input,100);
 });
+
+test("a package import leads to the file that declares each imported name, and to the entry for what it cannot place", () => {
+  const {repo,put} = setup();
+  put("package.json", '{"name":"shop","private":true}');
+  put("packages/core/package.json", '{"name":"@shop/core","exports":{".":"./src/index.ts","./tax":{"types":"./dist/tax.d.ts","default":"./dist/tax.js"}}}');
+  put("packages/core/src/index.ts", 'export * from "./money.ts";\nexport * from "./cart.ts";');
+  put("packages/core/src/money.ts", "export function addMoney() {}\nexport type Cents = number;");
+  put("packages/core/src/cart.ts", "export const emptyCart = {};");
+  put("packages/core/src/tax.ts", "export const rate = 0;");
+  put("packages/core/test/money.test.ts", 'import { addMoney } from "@shop/core";');
+  put("apps/web/src/pay.ts", 'import {\n  addMoney,\n  type Cents,\n} from "@shop/core";\nimport * as core from "@shop/core"\nimport { rate } from "@shop/core/tax";\nimport { useState } from "react";');
+  put("apps/web/src/note.ts", '// import { emptyCart } from "@shop/core"\nconst text = "from \'@shop/core\'";');
+  const links = (file: string) => trace(repo, {map:true}).files.find(f => f.path === file)!.imports.map((link: {path:string}) => link.path).sort();
+  assert.deepEqual(links("apps/web/src/pay.ts"), ["packages/core/src/index.ts", "packages/core/src/money.ts", "packages/core/src/tax.ts"]);
+  assert.deepEqual(links("apps/web/src/note.ts"), []);
+  const money = trace(repo, {file:"packages/core/src/money.ts"});
+  assert.ok(money.related.some(f => f.path === "apps/web/src/pay.ts"));
+  assert.equal(money.tests[0]?.path, "packages/core/test/money.test.ts");
+  const before = trace(repo, {map:true}).hash;
+  put("packages/core/package.json", '{"name":"@shop/base"}');
+  assert.notEqual(trace(repo, {map:true}).hash, before);
+  assert.deepEqual(links("apps/web/src/pay.ts"), []);
+});
