@@ -9,9 +9,10 @@
 //   SubagentStop          the path of the subagent's transcript. No hook reports token use, so it is read from there.
 //   Stop, Interrupt       the end of a turn of the main conversation.
 // A hook must never break the session that it serves: on any error it prints `{}` and exits with 0.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { collect, lines } from "./sessions.ts";
 import { closeTurn, top, trace, type TurnId, type Usage } from "./index.ts";
 import { digest, directory } from "./store.ts";
 
@@ -148,25 +149,6 @@ function began(dir: string, turn: TurnId, ends = false): Began | undefined {
 // time overlap, and then no edit is credited to either.
 const agentTurn = (id: string, task: string): TurnId => ({session: id + "\0" + digest(task), id: "agent"});
 
-// A transcript grows to hundreds of megabytes, more than one string can hold. It is read in pieces, a line at a time.
-function* lines(path: string, from = 0) {
-  const fd = openSync(path, "r"), piece = Buffer.allocUnsafe(1 << 20);
-  let rest: Buffer = Buffer.alloc(0), at = from;
-  try {
-    for (let read = readSync(fd, piece, 0, piece.length, at); read > 0; read = readSync(fd, piece, 0, piece.length, at)) {
-      at += read;
-      const text = rest.length ? Buffer.concat([rest, piece.subarray(0, read)]) : piece.subarray(0, read);
-      let start = 0;
-      for (let end = text.indexOf(10, start); end >= 0; end = text.indexOf(10, start)) {
-        yield text.subarray(start, end);
-        start = end + 1;
-      }
-      rest = Buffer.from(text.subarray(start));
-    }
-    if (rest.length) yield rest;
-  } finally { closeSync(fd); }
-}
-
 // The transcript holds several lines for one model request, each with the count so far. The last one is the request.
 // Its format is internal to Claude Code, so every field is checked and a line that does not fit is passed over.
 // With `promptId` only the requests of that prompt count. `from` is where the file ended when the prompt came.
@@ -259,5 +241,12 @@ function run(event: Event) {
   }
 }
 
-try { console.log(JSON.stringify(run(JSON.parse(readFileSync(0, "utf8"))) ?? {})); }
-catch { console.log("{}"); }
+let event: Event = {};
+try {
+  event = JSON.parse(readFileSync(0, "utf8"));
+  console.log(JSON.stringify(run(event) ?? {}));
+} catch { console.log("{}"); }
+// The record of the run comes last, when the harness already has its answer. What fails here is read at the next end.
+if (/^(?:SubagentStop|Stop|Interrupt)$/.test(event?.hook_event_name ?? "")) {
+  try { collect([event.agent_transcript_path, event.transcript_path].filter(p => typeof p === "string")); } catch { /* Read next time. */ }
+}

@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import { trace, stats, endTurn, recordComparison, recordUsage } from "./index.ts";
 import { directory } from "./store.ts";
 import { comparisons, recordBenchmark } from "./metrics.ts";
+import { collect, sessions, trail, transcripts } from "./sessions.ts";
 
 const base = mkdtempSync(join(tmpdir(), "trace-test-"));
 process.env.TRACE_CACHE_DIR = base;
@@ -506,4 +507,37 @@ test("review of 23 December 2026: the checkout of a brief, turns of parallel sub
   hook({hook_event_name: "Stop", prompt_id: "p1", transcript_path: transcript}, start);
   assert.equal(stats(tree)[0]!.requests, 1);
   assert.equal(stats(start).length, 0);
+});
+
+test("sessions: a request counts once however often it is written, copied or read again, and no words of a session are kept", () => {
+  const folder = mkdtempSync(join(base, "transcripts-")), copy = mkdtempSync(join(base, "copied-"));
+  const file = join(folder, "agent-a1.jsonl"), at = (s: number) => new Date(Date.UTC(2026, 11, 23, 10, 0, s)).toISOString();
+  const use = (request: string, s: number, output: number, content: unknown[], cached = 100) => JSON.stringify({type: "assistant", requestId: request,
+    agentId: "a1", sessionId: "s1", cwd: "/work/app", timestamp: at(s), effort: "medium", message: {model: "claude-opus-5-6", content,
+      usage: {input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: cached, output_tokens: output}}}) + "\n";
+  const result = (id: string, s: number, text: string) => JSON.stringify({type: "user", agentId: "a1", sessionId: "s1", timestamp: at(s),
+    message: {content: [{type: "tool_result", tool_use_id: id, content: text}]}}) + "\n";
+  const bash = (id: string, command: string) => ({type: "tool_use", id, name: "Bash", input: {command}});
+  const start = JSON.stringify({type: "user", agentId: "a1", sessionId: "s1", promptId: "p1", cwd: "/work/app", timestamp: at(0), message: {content: "PRIVATEPROMPT"}}) + "\n"
+    + use("r1", 2, 1, [{type: "text", text: "PRIVATEANSWER"}])
+    + use("r1", 3, 40, [bash("t1", "PASSWORD=PRIVATECOMMAND rg -n 'reserveBudget|sk-ant-9f8e7d6c5b4a3210' src/budget.ts")]);
+  const later = result("t1", 5, "PRIVATEOUTPUT".repeat(10)) + use("r2", 9, 7, [{type: "tool_use", id: "t2", name: "Read", input: {file_path: "/work/app/src/plan.ts"}}], 0);
+  // The harness is in the middle of a line when the first reading comes.
+  writeFileSync(file, start + later.slice(0, 40));
+  collect([file]);
+  assert.equal(sessions().runs[0]!.requests, 1);
+  writeFileSync(file, start + later);
+  collect([file]);
+  assert.equal(sessions().phases.find(p => p.phase === "search")!.chars, 130);
+  writeFileSync(join(copy, "agent-a1.jsonl"), start + later);
+  const all = [...transcripts(folder), ...transcripts(copy)];
+  collect(all); collect(all);
+  const {runs: [run, ...others], phases} = sessions();
+  assert.equal(others.length, 0);
+  assert.deepEqual([run!.requests, run!.calls, run!.input, run!.cached, run!.output, run!.kind], [2, 2, 124, 100, 47, "helper"]);
+  const search = phases.find(p => p.phase === "search")!;
+  assert.deepEqual([search.calls, search.chars, search.ms], [1, 130, 2000]);
+  assert.deepEqual(trail("a1").map(t => t.value), ["reserveBudget", "src/budget.ts", "src/plan.ts"]);
+  const kept = readdirSync(directory("sessions")).map(name => readFileSync(join(directory("sessions"), name), "latin1")).join("");
+  for (const secret of ["PRIVATE", "9f8e7d6c", "PASSWORD"]) assert.ok(!kept.includes(secret), secret);
 });

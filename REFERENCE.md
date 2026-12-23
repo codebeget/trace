@@ -131,6 +131,18 @@ A query takes `mentions` beside `prompt`: more of the request, read only for the
 | `input`, `cached`, `output` | Totals for reported usage. Uncached input is `input - cached` when cache counts are complete. |
 | `hints`, `changed`, `hits` | Suggested paths, paths changed during the turn, and their intersection. The dashboard counts an edited turn with hints as a hit if any suggested path changed. |
 
+### Sessions
+
+Trace also records every run of every agent, whichever folder it worked in. `SubagentStop`, `Stop` and `Interrupt` read what the transcripts gained since the last time, about 0.1 s for a run that just ended. Load the runs from before the hooks once:
+
+```sh
+node trace/run.mjs --collect ~/.claude/projects/<project>
+```
+
+`/sessions` then shows what the context was read for, helpers day by day, and each run with the files that it opened and the names that it searched for. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A searched name that looks like a key is left out. The title of a helper is read from its transcript folder when the page asks and is not stored.
+
+On 23 December 2026 the totals of 4,649 transcripts were compared with a separate count in Python. Requests (129,366), input tokens, output tokens and tool calls (160,484) were equal.
+
 ### Whole-task comparisons
 
 [`metrics.ts`](metrics.ts) exposes `recordBenchmark(dir, comparison)` and `comparisons(dir)`. Compute `dir` with `directory(top(repo))` using [`store.ts`](store.ts). The exported `Comparison` type defines the input. These functions store measurements supplied by the caller. They do not launch trials.
