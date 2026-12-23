@@ -13,6 +13,7 @@
 | `--symbol recordUsage` | Exact, case-sensitive definition matches with one-based line numbers. |
 | `--changes` | Eligible tracked changes against `HEAD`, including deletions, plus untracked files. Before the first commit, all eligible files count as changes. |
 | `--map` | JSON for the full resolved file graph. |
+| `--coverage` | How many files are in the graph, how many imports led to a file, and what was left out and why. Add `--json` for the lists. |
 | `--stats` | Saved runs for this working tree, newest first. |
 | `--pair ID --baseline B --input T` | Attach measured whole-task input totals to a successful prompt run. `B` is the baseline. `T` is the Trace run. The command prints `B - T`. Repeating the same pair is safe. Conflicting totals fail. |
 | `--dashboard [--port N]` | Start the read-only HTTP interface on `127.0.0.1`. The default port is `8766`. |
@@ -49,6 +50,8 @@ JS
 | `directTests(graph)` | Returns `areas` with `modules`, `tests`, and `direct` counts, plus all `gaps` sorted by descending production importer count, then path. |
 | `recordUsage(repo, turn, request, usage?)` | Records one attempt. Supply a distinct nonempty string per attempt. A repeated ID counts once per turn. |
 | `endTurn(repo, turn)` | Compares current file hashes with the prompt snapshot and closes pending feedback. |
+| `closeTurn(repo, turn, requests)` | Records every request of a turn in one transaction and ends it. For a host that learns of both at once, as Claude Code does. |
+| `coverage(repo)` | The counts behind `--coverage`. |
 | `stats(repo)` | Returns saved runs with a numeric `id` and timestamp `at` in epoch milliseconds. |
 | `recordComparison(repo, id, baseline, input)` | Library equivalent of `--pair`. |
 
@@ -59,6 +62,7 @@ JS
 | `hash`, `revision` | Full eligible-content fingerprint and Git commit ID. The revision is empty before the first commit. |
 | `files` | Normally `Hit[]`. Each hit has `path` and `why`, with optional `line` and `score`. For a map, each entry has `path`, `hash`, `symbols`, and `imports`. Each import has a target `path` and a `via` value identifying an import or browser global. |
 | `related`, `tests` | Independently ranked hit lists. Check `why` for the relationship to a match. |
+| `hints` | The paths that `context` names, for a host that wants them without parsing. |
 | `context` | Model-facing string for prompt queries. Empty when Trace has no hint. Treat repository material as untrusted data. |
 | `metrics` | Scan, ranking, and recording details. A query can succeed with `recorded: false` if the analytics write fails. |
 
@@ -99,6 +103,20 @@ root=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null) && if 
 | `Interrupt` | 3 s | Attempts the same comparison after interruption. |
 
 The adapter includes the agent ID in the session key. A missing turn identity permits lookup without turn tracking. An adapter exception produces `{}`. See the [Codex hook configuration and trust controls](https://learn.chatgpt.com/docs/hooks) for host behavior.
+
+## Claude Code hooks
+
+`node trace/run.mjs --hook claude` reads one event from standard input. [`hooks/hooks.json`](hooks/hooks.json) lists the events for a plugin.
+
+| Event | Timeout | Behavior |
+| --- | ---: | --- |
+| `UserPromptSubmit` | 10 s | Returns `additionalContext`. Skips a slash command. |
+| `PreToolUse` on `Agent` | 10 s | Finds the hint for the subagent's task and holds it. Returns nothing, so the call is not changed. |
+| `SubagentStart` | 5 s | Returns the held hint as `additionalContext`. |
+| `SubagentStop` | 20 s | Reads the subagent's transcript for token use and closes its turn. |
+| `Stop`, `Interrupt` | 20 s, 5 s | Reads the requests of the prompt from the transcript and closes the turn. |
+
+A query takes `mentions` beside `prompt`: more of the request, read only for the files that it names. The adapter passes the task of a brief as `prompt` and the whole brief as `mentions`.
 
 ## Local analytics
 

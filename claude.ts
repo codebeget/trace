@@ -8,10 +8,10 @@
 //   SubagentStop          the path of the subagent's transcript. No hook reports token use, so it is read from there.
 //   Stop, Interrupt       the end of a turn of the main conversation.
 // A hook must never break the session that it serves: on any error it prints `{}` and exits with 0.
-import { readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { endTurn, recordUsage, top, trace, type TurnId } from "./index.ts";
+import { closeTurn, top, trace, type TurnId, type Usage } from "./index.ts";
 import { digest, directory } from "./store.ts";
 
 // Subagents that read the web or settings. A list of source files tells them nothing.
@@ -23,13 +23,35 @@ type Event = {
   tool_name?: string; tool_input?: {prompt?: unknown; subagent_type?: unknown}; agent_type?: unknown;
 };
 
-// An orchestrator names the checkout that its helper works in, which is often not its own folder.
-// The first folder in the task that is the root of a Git working tree is that checkout.
+const LABEL = /\b(?:checkout|worktree|working (?:tree|directory|folder)|repository|repo|cwd)\b/i;
+
+// An orchestrator names the checkout that its helper works in, which is often not its own folder. The first folder in
+// the task that is the root of a Git working tree is that checkout. A brief is text from outside: it is read up to a
+// fixed length, and only a few folders are asked about.
 function workTree(task: string, cwd: string) {
-  for (const [, named] of task.matchAll(/(?:^|[\s"'`(=:])((?:~|\/)[\w@%+.\/-]+)/g)) {
-    const path = named!.replace(/^~(?=\/|$)/, homedir()).replace(/[.\/]+$/, "");
+  const paths = /"((?:~|\/)[^"\n]{1,400})"|'((?:~|\/)[^'\n]{1,400})'|`((?:~|\/)[^`\n]{1,400})`|(?:^|[\s(=:,])((?:~|\/)[\w@%+.\/-]{1,400})/g;
+  const text = task.slice(0, 16384), named: {path: string; labelled: boolean}[] = [];
+  for (const found of text.matchAll(paths)) {
+    // "Never touch ~/other" names a folder to stay out of. A line that labels the checkout says where to work.
+    const line = text.slice(text.lastIndexOf("\n", found.index) + 1, found.index);
+    if (/\b(?:never|not|don['’]t|without|except|avoid)\b/i.test(line)) continue;
+    named.push({path: (found[1] ?? found[2] ?? found[3] ?? found[4])!, labelled: LABEL.test(line)});
+  }
+  // After a label the rest of the line can be the path itself, spaces and all.
+  for (const [, rest] of text.matchAll(/^[^\n:]{0,40}\b(?:checkout|worktree|working (?:tree|directory|folder)|repository|repo|cwd)\b[^\n:]{0,20}:[ \t]*((?:~|\/)[^\n]{1,400})$/gim)) {
+    named.unshift({path: rest!.trim(), labelled: true});
+  }
+  let asked = 0;
+  for (let {path} of [...named.filter(n => n.labelled), ...named.filter(n => !n.labelled)]) {
+    let end = path.length;
+    while (end > 1 && (path[end - 1] === "." || path[end - 1] === "/")) end--;
+    path = path.slice(0, end);
+    if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1);
+    else if (path.startsWith("~")) continue;
     try {
-      if (statSync(path).isDirectory() && top(path) === realpathSync.native(path)) return path;
+      if (!statSync(path).isDirectory()) continue;
+      if (++asked > 8) break;
+      if (top(path) === realpathSync.native(path)) return path;
     } catch { /* Not a folder, or not in a working tree. */ }
   }
   return cwd;
@@ -46,49 +68,90 @@ function taskOf(brief: string) {
   return part.length > 40 ? part : brief;
 }
 
-// The hint is found when the task is known and given when the subagent starts, a moment later. Rewriting the task
-// instead would make a permission check review the call a second time. Between the two events the hint waits in a
-// private folder of the session: found hints by time, the newest of the right type is the one that just started.
-const WAITS_MS = 10_000;
-// One file for each task, so a call that was refused and made again leaves one hint.
-function hold(session: string, type: string, task: string, context: string) {
-  writeFileSync(join(directory("claude-code\0" + session), digest(task).slice(0, 32) + ".json"), JSON.stringify({type, context}), {mode: 0o600});
+// What a session keeps between two hooks, in a private folder of its own and never in the run history:
+//   hint-*  a hint from the moment its task is known to the start of the subagent, a few milliseconds later.
+//           Rewriting the task instead would make a permission check review the call a second time.
+//   turn-*  where a turn began, because the folder that a brief names, or the session's own folder, can be another
+//           one when the turn ends.
+const session = (id: string) => directory("claude-code\0" + id);
+const HINT_WAITS_MS = 1500, TURN_KEPT_MS = 2 * 24 * 3600 * 1000;
+
+// One file for each task, so a call that was refused and made again leaves one hint. A task without a hint leaves an
+// empty one, which says that a subagent is about to start.
+function hold(dir: string, type: string, task: string, context: string) {
+  writeFileSync(join(dir, "hint-" + digest(task).slice(0, 32) + ".json"), JSON.stringify({type, context}), {mode: 0o600});
 }
-function take(session: string, type: string) {
-  const dir = directory("claude-code\0" + session), now = Date.now();
-  const waiting = readdirSync(dir).flatMap(name => {
-    try { return [{file: join(dir, name), at: statSync(join(dir, name)).mtimeMs}]; } catch { return []; }
-  }).sort((a, b) => b.at - a.at);
-  let found: string | undefined;
-  for (const {file, at} of waiting) {
+
+// A subagent starts about 30 ms after its task was seen, also when several start in one message, so exactly one hint
+// waits for it. The harness gives a hook no id that joins the two events. When two hints wait, one of them is from a
+// call that was refused, or the order is not the one that was observed: then nobody knows whose is whose, and the
+// subagent gets none. A wrong hint costs more than a missing one.
+function take(dir: string, type: string) {
+  const now = Date.now(), fresh: {file: string; context: string}[] = [];
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name);
     try {
-      if (!(now - at < WAITS_MS)) { rmSync(file, {force: true}); continue; }
-      if (found !== undefined || file.endsWith(".taken")) continue;
+      if (!(now - statSync(file).mtimeMs < (name.startsWith("turn-") ? TURN_KEPT_MS : HINT_WAITS_MS))) { rmSync(file, {force: true}); continue; }
+      if (!name.startsWith("hint-") || !name.endsWith(".json")) continue;
       const held = JSON.parse(readFileSync(file, "utf8"));
-      if (held.type !== type || typeof held.context !== "string") continue;
-      // Two subagents that start at the same moment cannot take the same hint.
-      renameSync(file, file + ".taken");
-      rmSync(file + ".taken", {force: true});
-      found = held.context;
+      // A call that names no type starts the default one.
+      if ((!held.type || held.type === type) && typeof held.context === "string") fresh.push({file, context: held.context});
     } catch { /* Another hook took it. */ }
   }
-  return found;
+  if (fresh.length !== 1) return;
+  try {
+    // Two subagents that start at the same moment cannot take the same hint.
+    renameSync(fresh[0]!.file, fresh[0]!.file + ".taken");
+    rmSync(fresh[0]!.file + ".taken", {force: true});
+    return fresh[0]!.context;
+  } catch { /* Another hook took it. */ }
 }
-// A subagent has no id before it starts, and its transcript does not carry the id of the call that started it.
-// Its task is in both places, so the task names the turn.
-const agentTurn = (session: string, task: string): TurnId => ({session, id: "agent:" + digest(task)});
 
-type Usage = {input_tokens: number; output_tokens: number; cached_input_tokens: number};
+type Began = {root: string; from?: number};
+const turnFile = (dir: string, turn: TurnId) => join(dir, "turn-" + digest(turn.session + "\0" + turn.id).slice(0, 32) + ".json");
+const begin = (dir: string, turn: TurnId, began: Began) => writeFileSync(turnFile(dir, turn), JSON.stringify(began), {mode: 0o600});
+function began(dir: string, turn: TurnId): Began | undefined {
+  try {
+    const kept = JSON.parse(readFileSync(turnFile(dir, turn), "utf8"));
+    rmSync(turnFile(dir, turn), {force: true});
+    if (typeof kept.root === "string") return {root: kept.root, ...(Number.isSafeInteger(kept.from) ? {from: kept.from} : {})};
+  } catch { /* A turn that began before the hooks were installed. */ }
+}
+
+// A subagent has no id before it starts, and its transcript does not carry the id of the call that started it. Its task
+// is in both places, so the task names it. Each subagent is a session of its own: two that work in one tree at the same
+// time overlap, and then no edit is credited to either.
+const agentTurn = (id: string, task: string): TurnId => ({session: id + "\0" + digest(task), id: "agent"});
+
+// A transcript grows to hundreds of megabytes, more than one string can hold. It is read in pieces, a line at a time.
+function* lines(path: string, from = 0) {
+  const fd = openSync(path, "r"), piece = Buffer.allocUnsafe(1 << 20);
+  let rest: Buffer = Buffer.alloc(0), at = from;
+  try {
+    for (let read = readSync(fd, piece, 0, piece.length, at); read > 0; read = readSync(fd, piece, 0, piece.length, at)) {
+      at += read;
+      const text = rest.length ? Buffer.concat([rest, piece.subarray(0, read)]) : piece.subarray(0, read);
+      let start = 0;
+      for (let end = text.indexOf(10, start); end >= 0; end = text.indexOf(10, start)) {
+        yield text.subarray(start, end);
+        start = end + 1;
+      }
+      rest = Buffer.from(text.subarray(start));
+    }
+    if (rest.length) yield rest;
+  } finally { closeSync(fd); }
+}
 
 // The transcript holds several lines for one model request, each with the count so far. The last one is the request.
 // Its format is internal to Claude Code, so every field is checked and a line that does not fit is passed over.
-function readTranscript(path: string, promptId?: string) {
+// With `promptId` only the requests of that prompt count. `from` is where the file ended when the prompt came.
+function readTranscript(path: string, promptId?: string, from = 0) {
   const requests = new Map<string, Usage>();
-  let task: string | undefined, current: unknown;
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (!line.includes('"usage"') && !line.includes('"user"')) continue;
+  let task: string | undefined, current: unknown = from ? promptId : undefined;
+  for (const line of lines(path, from)) {
+    if (line.length > 16 << 20 || (!line.includes('"usage"') && !line.includes('"user"'))) continue;
     let row;
-    try { row = JSON.parse(line); } catch { continue; }
+    try { row = JSON.parse(line.toString()); } catch { continue; }
     const message = row?.message;
     if (row?.type === "user") {
       if (row.promptId !== undefined) current = row.promptId;
@@ -109,42 +172,53 @@ function readTranscript(path: string, promptId?: string) {
   return {task, requests};
 }
 
-function close(repo: string, turn: TurnId, requests: Map<string, Usage>) {
-  for (const [id, usage] of requests) recordUsage(repo, turn, id, usage);
-  endTurn(repo, turn);
-}
-
 function run(event: Event) {
-  const {hook_event_name: name, session_id: session, cwd} = event;
-  if (typeof session !== "string" || typeof cwd !== "string") return;
+  const {hook_event_name: name, session_id: id, cwd} = event;
+  if (typeof id !== "string" || !id || typeof cwd !== "string") return;
 
   if (name === "UserPromptSubmit") {
-    const {prompt, prompt_id: id} = event;
-    if (typeof prompt !== "string" || !prompt.trim() || prompt.startsWith("/")) return;
-    const {context} = trace(cwd, {prompt: prompt.slice(0, 8192), limit: 6}, id ? {source: "claude", turn: {session, id}} : {source: "library"});
+    const {prompt, prompt_id: promptId} = event;
+    // A slash command is one word after the slash. A prompt that begins with a path is a prompt.
+    if (typeof prompt !== "string" || !prompt.trim() || /^\/[\w:-]+(?:\s|$)/.test(prompt)) return;
+    const turn = typeof promptId === "string" && promptId ? {session: id, id: promptId} : undefined;
+    const {context} = trace(cwd, {prompt: prompt.slice(0, 8192), limit: 6}, turn ? {source: "claude", turn} : {source: "library"});
+    if (turn) {
+      let from = 0;
+      try { from = statSync(event.transcript_path ?? "").size; } catch { /* No transcript yet: read all of it at the end. */ }
+      begin(session(id), turn, {root: top(cwd), from});
+    }
     if (context) return {hookSpecificOutput: {hookEventName: name, additionalContext: context}};
   }
 
   if (name === "PreToolUse" && (event.tool_name === "Agent" || event.tool_name === "Task")) {
     const {prompt, subagent_type: type} = event.tool_input ?? {};
     if (typeof prompt !== "string" || !prompt.trim() || (typeof type === "string" && NO_CODE.test(type))) return;
-    const {context} = trace(workTree(prompt, cwd), {prompt: taskOf(prompt).slice(0, 8192), mentions: prompt.slice(0, 16384), limit: 6}, {source: "claude", turn: agentTurn(session, prompt)});
-    if (context) hold(session, typeof type === "string" ? type : "", prompt, context);
+    const root = workTree(prompt, cwd), turn = agentTurn(id, prompt), dir = session(id);
+    const {context} = trace(root, {prompt: taskOf(prompt).slice(0, 8192), mentions: prompt.slice(0, 16384), limit: 6}, {source: "claude", turn});
+    begin(dir, turn, {root: top(root)});
+    hold(dir, typeof type === "string" ? type : "", prompt, context);
   }
 
   if (name === "SubagentStart") {
-    const context = take(session, typeof event.agent_type === "string" ? event.agent_type : "");
+    const context = take(session(id), typeof event.agent_type === "string" ? event.agent_type : "");
     if (context) return {hookSpecificOutput: {hookEventName: name, additionalContext: context}};
   }
 
   if (name === "SubagentStop" && typeof event.agent_transcript_path === "string") {
     const {task, requests} = readTranscript(event.agent_transcript_path);
-    if (task !== undefined) close(workTree(task, cwd), agentTurn(session, task), requests);
+    if (task === undefined) return;
+    const turn = agentTurn(id, task), root = began(session(id), turn)?.root;
+    // A subagent that this hook never saw start has no run to close.
+    if (root) closeTurn(root, turn, [...requests]);
   }
 
-  if ((name === "Stop" || name === "Interrupt") && typeof event.prompt_id === "string") {
-    const requests = typeof event.transcript_path === "string" ? readTranscript(event.transcript_path, event.prompt_id).requests : new Map();
-    close(cwd, {session, id: event.prompt_id}, requests);
+  if ((name === "Stop" || name === "Interrupt") && typeof event.prompt_id === "string" && event.prompt_id) {
+    const turn = {session: id, id: event.prompt_id}, start = began(session(id), turn);
+    if (!start) return;
+    let requests = new Map<string, Usage>();
+    // The edits of the turn are compared also when its transcript cannot be read.
+    try { if (typeof event.transcript_path === "string") requests = readTranscript(event.transcript_path, event.prompt_id, start.from).requests; } catch { /* Counted as no requests. */ }
+    closeTurn(start.root, turn, [...requests]);
   }
 }
 

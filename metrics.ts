@@ -6,7 +6,7 @@ import type { Entry } from "./graph.ts";
 export type Metrics = {
   id?: number; source: "cli" | "library" | "codex" | "claude" | "agent"; snapshot?: string; mode: string;
   total: number; indexed: number; reused: number; bytes: number; edges: number;
-  skipped: number; matches: number; scanMs: number; ms: number; ok: boolean; recorded: boolean;
+  skipped: number; matches: number; scanMs: number; ms: number; ok: boolean; recorded: boolean; opened?: number;
   hints?: number; contextBytes?: number; baselineBytes?: number; hits?: number; changed?: number;
   requests?: number; measured?: number; input?: number; cached?: number; output?: number;
   first?: {input:number; cached:number};
@@ -152,21 +152,26 @@ export function recordBenchmark(dir: string, comparison: Comparison) {
 export const comparisons = (dir: string): Comparison[] => database(dir, false, db =>
   db.prepare("SELECT detail FROM benchmarks ORDER BY at DESC, snapshot").all().map(r => JSON.parse(String(r.detail))));
 
-export function attempt(dir: string, key: string, id: string, usage?: Record<string, unknown>) {
-  update(dir, key, (run, db) => {
-    if (id && !db.prepare("INSERT OR IGNORE INTO attempts VALUES (?,?)").run(key,digest(id)).changes) return;
-    run.requests = (run.requests ?? 0) + 1;
-    const {input_tokens: input, output_tokens: output, cached_input_tokens: cached} = usage ?? {};
-    if (!count(input) || !count(output)) return;
-    run.measured = (run.measured ?? 0) + 1;
-    run.input = (run.input ?? 0) + input;
-    run.output = (run.output ?? 0) + output;
-    if (count(cached) && cached <= input) {
-      if (run.requests === 1) run.first = {input,cached};
-      run.cached = (run.cached ?? 0) + cached;
+// Every request of a turn in one transaction: a long turn has hundreds, and a hook has seconds.
+export function attempts(dir: string, key: string, list: readonly (readonly [id: string, usage?: Record<string, unknown>])[]) {
+  if (list.length) update(dir, key, (run, db) => {
+    const insert = db.prepare("INSERT OR IGNORE INTO attempts VALUES (?,?)");
+    for (const [id, usage] of list) {
+      if (id && !insert.run(key, digest(id)).changes) continue;
+      run.requests = (run.requests ?? 0) + 1;
+      const {input_tokens: input, output_tokens: output, cached_input_tokens: cached} = usage ?? {};
+      if (!count(input) || !count(output)) continue;
+      run.measured = (run.measured ?? 0) + 1;
+      run.input = (run.input ?? 0) + input;
+      run.output = (run.output ?? 0) + output;
+      if (count(cached) && cached <= input) {
+        if (run.requests === 1) run.first = {input,cached};
+        run.cached = (run.cached ?? 0) + cached;
+      }
     }
   });
 }
+export const attempt = (dir: string, key: string, id: string, usage?: Record<string, unknown>) => attempts(dir, key, [[id, usage]]);
 
 // Only a caller with a matched control can measure whole-task input savings.
 export function pair(dir: string, id: number, baseline: number, input: number) {

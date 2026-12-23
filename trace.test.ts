@@ -371,22 +371,27 @@ test("Claude Code: a prompt gets context, its turn counts only its own requests,
   }
 });
 
-test("a file that looks unchanged is not opened again, and one that changed in any way is", async () => {
+test("a file that looks unchanged is not opened again, and one that changed in any way is", () => {
   const {repo,put} = setup();
   put("a.ts", 'export const alpha = "x"');
   put("big.ts", "x".repeat(2 * 1024 * 1024 + 1));
   const past = new Date(Date.now() - 60_000);
   for (const name of ["a.ts","big.ts"]) utimesSync(join(repo,name), past, past);
   const first = trace(repo, {map:true});
-  assert.deepEqual([first.metrics.total, first.metrics.skipped], [1, 1]);
-  chmodSync(join(repo,"a.ts"), 0o000);
-  chmodSync(join(repo,"big.ts"), 0o000);
+  assert.deepEqual([first.metrics.total, first.metrics.skipped, first.metrics.opened], [1, 1, 2]);
   const again = trace(repo, {map:true});
-  assert.deepEqual([again.hash, again.metrics.reused, again.metrics.skipped], [first.hash, 1, 1]);
-  chmodSync(join(repo,"a.ts"), 0o644);
+  assert.deepEqual([again.hash, again.metrics.reused, again.metrics.skipped, again.metrics.opened], [first.hash, 1, 1, 0]);
+  // The same size and the same time of its content, as a tool that restores times leaves it.
   put("a.ts", 'export const alpha = "y"');
-  utimesSync(join(repo,"a.ts"), past, new Date(past.getTime() + 1));
-  assert.notEqual(trace(repo, {map:true}).hash, first.hash);
+  utimesSync(join(repo,"a.ts"), past, past);
+  const edited = trace(repo, {map:true});
+  assert.notEqual(edited.hash, first.hash);
+  assert.equal(edited.metrics.opened, 1);
+  // One file that may not be read is left out, and the rest is still answered.
+  put("b.ts", "export const beta = 1");
+  chmodSync(join(repo,"a.ts"), 0o000);
+  assert.deepEqual(trace(repo, {symbol:"beta"}).files.map(f => f.path), ["b.ts"]);
+  chmodSync(join(repo,"a.ts"), 0o644);
 });
 
 test("a file that the request names leads, with what it uses and what tests it, and the procedure of a brief ranks nothing", () => {
@@ -419,4 +424,72 @@ test("a page links to the files of its own site, and to no file of another site"
   put("app.js", "export {}");
   const page = trace(repo, {map:true}).files.find(f => f.path === "site/docs/guide/start.html")!;
   assert.deepEqual(page.imports.map((link: {path:string}) => link.path).sort(), ["site/assets/site.css", "site/docs/docs.js"]);
+});
+
+test("review of 23 December 2026: a named file beside a named function, names of imports anywhere in a file, and declarations", () => {
+  const {repo,put} = setup();
+  put("ledger.ts", "export function reconcileLedger(){}");
+  put("report.ts", "import { reconcileLedger } from './ledger';\nreconcileLedger();");
+  const both = trace(repo, {prompt: "Why does reconcileLedger() run twice in report.ts? See @ledger.ts"});
+  assert.deepEqual(both.files.slice(0,2).map(f => f.path).sort(), ["ledger.ts","report.ts"]);
+  put("package.json", '{"name":"root"}');
+  put("packages/core/package.json", '{"name":"@shop/core","exports":{".":"./src/index.ts","./*":"./src/any/*.ts","./features/*":"./src/features/*.ts"}}');
+  put("packages/core/src/index.ts", "export {}");
+  put("packages/core/src/csv.ts", "export function exportCsv() {}\nexport abstract class Sheet {}\nexport const enum Mode { A }\nconst pattern = /`/;\nexport function afterPattern() {}");
+  put("packages/core/src/orders.ts", "export const importOrders = 1;");
+  put("packages/core/src/features/tax.ts", "export const rate = 1;");
+  put("packages/core/src/any/tax.ts", "export const other = 1;");
+  put("apps/web/Button.tsx", "export const Button = 1;");
+  put("apps/web/page.ts", [
+    "// A header with a 'quote' and a \"string\" before any import.", 'const label = "a long literal that the masked copy shortens";',
+    'import { exportCsv } from "@shop/core";', 'import { importOrders, Sheet } from "@shop/core";', 'import { Mode, afterPattern } from "@shop/core";',
+    'import tax from "@shop/core/features/tax";', 'import { Button } from "./Button.js";',
+  ].join("\n"));
+  const links = trace(repo, {map:true}).files.find(f => f.path === "apps/web/page.ts")!.imports.map((link: {path:string}) => link.path).sort();
+  assert.deepEqual(links, ["apps/web/Button.tsx", "packages/core/src/csv.ts", "packages/core/src/features/tax.ts", "packages/core/src/orders.ts"]);
+  assert.deepEqual(trace(repo, {symbol:"afterPattern"}).files.map(f => f.line), [5]);
+  for (const name of ["awsCredentials.ts", "dbSecrets.ts"]) put(name, "export const SENSITIVE = 1");
+  assert.deepEqual(trace(repo, {symbol:"SENSITIVE"}).files, []);
+});
+
+test("review of 23 December 2026: the checkout of a brief, turns of parallel subagents, and a turn that ends elsewhere", () => {
+  const spaced = realpathSync(mkdtempSync(join(base, "with a space-")));
+  const {repo,put} = setup(), other = setup(), start = setup().repo;
+  renameSync(repo, join(spaced, "repo"));
+  const tree = join(spaced, "repo");
+  writeFileSync(join(tree, "ledger.ts"), "export function reconcileLedger(){}");
+  other.put("wrong.ts", "export function reconcileLedger(){}");
+  const hook = (event: object, cwd = start) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {
+    cwd, encoding: "utf8", input: JSON.stringify({session_id: "s", cwd, ...event}),
+  }));
+  const agent = (task: string, type?: string) => hook({hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: task, ...(type ? {subagent_type: type} : {})}});
+  const begun = () => hook({hook_event_name: "SubagentStart", agent_type: "general-purpose"}).hookSpecificOutput?.additionalContext ?? "";
+  const ended = (task: string, requests: number) => {
+    const transcript = join(base, "t-" + requests + ".jsonl");
+    writeFileSync(transcript, [{type: "user", message: {content: task}}, ...Array.from({length: requests}, (_, i) =>
+      ({type: "assistant", requestId: "r" + i, message: {usage: {input_tokens: 1, output_tokens: 1}}}))].map(r => JSON.stringify(r)).join("\n"));
+    hook({hook_event_name: "SubagentStop", agent_transcript_path: transcript});
+  };
+  // The folder to stay out of comes first, the checkout is quoted and has a space, and the call names no type.
+  const taskA = 'Never touch ' + other.repo + '.\nCHECKOUT: "' + tree + '"\nreconcile ledger A ' + ".".repeat(100_000);
+  const before = performance.now();
+  agent(taskA);
+  assert.ok(performance.now() - before < 2500, "a long run of dots stalls the hook");
+  assert.match(begun(), /ledger\.ts/);
+  assert.equal(stats(other.repo).length, 0);
+  // Two subagents in one tree at the same time: nobody knows whose edit it was, and each keeps its own requests.
+  const taskB = 'CHECKOUT: "' + tree + '"\nreconcile ledger B';
+  agent(taskB, "general-purpose");
+  writeFileSync(join(tree, "ledger.ts"), "export function reconcileLedger(){return 5}");
+  ended(taskA, 2);
+  ended(taskB, 3);
+  assert.deepEqual(stats(tree).map(r => [r.requests, r.changed]).sort(), [[2, undefined], [3, undefined]]);
+  // A turn is closed where it began, also when the session has moved to another folder since.
+  const prompt = {hook_event_name: "UserPromptSubmit", prompt: tree + "/ledger.ts reconciles twice", prompt_id: "p1"};
+  assert.match(hook(prompt, tree).hookSpecificOutput.additionalContext, /ledger\.ts/);
+  const transcript = join(base, "main-moved.jsonl");
+  writeFileSync(transcript, [{type: "user", promptId: "p1", message: {content: "x"}}, {type: "assistant", requestId: "m1", message: {usage: {input_tokens: 4, output_tokens: 1}}}].map(r => JSON.stringify(r)).join("\n"));
+  hook({hook_event_name: "Stop", prompt_id: "p1", transcript_path: transcript}, start);
+  assert.equal(stats(tree)[0]!.requests, 1);
+  assert.equal(stats(start).length, 0);
 });

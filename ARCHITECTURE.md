@@ -31,10 +31,10 @@ Consider a request about `recordUsage()` and `endTurn()`. Both functions live in
 
 ## The working tree and the index
 
-1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v8.bin` and checks the digest of its serialized body. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
+1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v10.bin` and checks the digest of its serialized body. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
 2. Git lists tracked and untracked paths. Trace removes ignored paths, including tracked files that match ignore rules.
 3. [`graph.ts`](graph.ts) filters paths by extension and name, excluding fixtures, generated directories, and common credential filenames. The reader skips symlinks, nonregular files, files over 2 MiB, and content containing a zero byte.
-4. The scanner reads each eligible file and computes its SHA-256 digest. A matching path and digest reuse the file's facts. Otherwise `analyze` extracts new facts.
+4. The scanner compares each eligible file's size, both change times and inode with what it saw last. A file that looks the same is not opened. Any other file is read and hashed with SHA-256. A matching path and digest reuse the file's facts. Otherwise `analyze` extracts new facts. A file changed within the last two seconds is always read, as Git's own index does.
 5. Prompt queries load Git history on demand. When the index changes, Trace writes a temporary file and renames it into place. Finally, `connect` resolves every file's references against the current path set.
 
 | Identity | Inputs | What it determines |
@@ -53,8 +53,8 @@ Each node has a path, content hash, symbols, and outgoing links. An edge points 
 
 | Source | Evidence Trace extracts |
 | --- | --- |
-| JavaScript and TypeScript | Declarations, relative import references, browser globals, and selected function, call, and field locations |
-| HTML and CSS | Script and stylesheet references, plus relative imports where recognized |
+| JavaScript and TypeScript | Declarations, imports of files and of workspace packages, browser globals, and selected function, call, and field locations |
+| HTML and CSS | Script and stylesheet references inside the same site, plus relative imports where recognized |
 | Python | Classes, functions, and relative imports |
 | Other eligible code | Search terms from paths and contents |
 
@@ -62,9 +62,11 @@ These are lexical matches. Trace recognizes source patterns without running the 
 
 `--changes` also consults `HEAD` for deleted providers. A surviving consumer can therefore point to a deleted file even after a cold start. Renames appear as removal and addition. Tests can enter the result through a direct link or through a consumer or dependency.
 
+A package of the working tree is imported by its name. Trace reads each `package.json` for the name, the folder and the exported entry files. An import of `{ addMoney } from "@shop/core"` then links to the file inside that package that declares `addMoney`, and to the entry file for a name that it cannot place. `node trace/run.mjs . --coverage` reports how many files are in the graph and how many imports led to a file.
+
 ## How Trace selects evidence
 
-Prompt queries try the following routes in order.
+A file that the request names comes first: a full path, the end of one, an `@` mention, or a file name that only one file has. Prompt queries then try the following routes in order. The route by named functions is skipped when a file was named.
 
 1. **Direct test audit.** `directTests` counts JavaScript and TypeScript modules imported directly by tests, including type imports. It groups modules by top-level directory and ranks gaps by production fan-in, the number of distinct non-test importers. The prompt summary fits up to eight gaps within 1,200 bytes. The library returns the full list.
 2. **Named functions.** `locate` looks for calls, camelCase names, and names with underscores. A unique module must match the most explicit names. Trace follows callers to other named inputs and shared fields. It can suggest one batched read.
@@ -96,6 +98,12 @@ Trace removes recognized comments and masks quoted literals and numbers. Identif
 Prompt submission captures the starting file fingerprints. Each usage event updates that turn. A stop or interrupt rescans eligible bytes without rebuilding the graph. It compares the before and after sets, so pre-existing edits alone do not count as hits.
 
 A new turn supersedes pending work in the same session. Overlapping sessions suppress edit attribution. Late usage can still update a retained turn. Only observed edits affect link feedback. A counter starts at 1, moves between 0 and 3, and breaks ties between otherwise equal neighbors.
+
+## Claude Code sessions
+
+[`claude.ts`](claude.ts) keeps two kinds of small files in a private folder for each session, beside the caches and never in SQLite. A `hint-` file holds a hint for the moment between a subagent's task and its start, at most 1.5 seconds. A `turn-` file holds the Git root where a turn began, and for a prompt the size of the transcript at that moment, so the turn is closed in the right place and only its own requests are read.
+
+Three limits are known. Claude Code gives a hook no id that joins a subagent's task to its start, so Trace relies on their order. When two hints wait at one start, it gives none. Two subagents with the same task in one session count as one run. Two subagents that work in the same tree at the same time get no edit credited, as with any overlapping sessions.
 
 ## Storage and recovery
 

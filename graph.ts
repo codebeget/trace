@@ -3,8 +3,10 @@ import { countWords } from "./text.ts";
 
 const source = /\.(?:[cm]?[jt]sx?|sql|css|html?|py|go|rs|java|kt|rb|cs|swift)$/i;
 const skip = /(?:^|\/)(?:\.[^/]+|node_modules|coverage|__fixtures__|fixtures|build|dist|vendor|generated|backend\/data)(?:\/|$)|\.(?:min|generated|bundle)\.|(?:^|[./_-])(?:env|secrets?|credentials?|private[-_]?key|keystore|passwords?)(?:[./_-]|$)/i;
-export const eligible = (name: string) => source.test(name) && !skip.test(name);
-export const manifest = (name: string) => /(?:^|\/)package\.json$/.test(name) && !skip.test(name);
+// `awsCredentials.ts` is as much a credential file as `aws-credentials.ts`.
+const worded = (name: string) => name.replace(/([a-z\d])([A-Z])/g, "$1-$2");
+export const eligible = (name: string) => source.test(name) && !skip.test(worded(name));
+export const manifest = (name: string) => /(?:^|\/)package\.json$/.test(name) && !skip.test(worded(name));
 // A workspace package: where it lives, and the file behind each path that it exports.
 export type Packages = Map<string, {dir: string; targets: Map<string, string>}>;
 export const testFile = (name: string) => /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.|_test\.\w+$|(?:^|\/)test_[^/]+\.py$/i.test(name);
@@ -28,13 +30,13 @@ function excerpt(lines: string[], line: number) {
 
 export function maskLiterals(text: string, imports?: Set<string>, marker = " ", sites?: [at: number, spec: string, named: boolean][]) {
   // Skip quoted examples and comments, retaining line numbers for symbol lookup.
-  const tokens = /(?:\bfrom\s*|\bimport\s*|\b(?:require|import|createRequire\(import\.meta\.url\))\s*\(\s*|@import\s+)["']([^"'\r\n]+)["']|\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+  const tokens = /(?:\bfrom\s*|\bimport\s*|\b(?:require|import|createRequire\(import\.meta\.url\))\s*\(\s*|@import\s+)["']([^"'\r\n]+)["']|\/\*[\s\S]*?\*\/|\/\/[^\n]*|(?<=(?:^|[=(,:;!&|?{}\[\n]|\breturn)[ \t]*)\/(?![*\/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^\/\\\n\[])+\/[a-z]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
   return text.replace(tokens, (m, spec, at) => {
     if (spec) {
       imports?.add(spec);
       sites?.push([at, spec, m.startsWith("from")]);
     }
-    return m.replace(/[^\n]+/g, m.startsWith("/") ? " " : marker);
+    return m.replace(/[^\n]+/g, m.startsWith("//") || m.startsWith("/*") ? " " : marker);
   });
 }
 
@@ -59,8 +61,10 @@ export function analyze(name: string, text: string) {
       if (!/^(?:@[\w.-]+\/)?[a-zA-Z][\w.-]*(?:\/[\w./-]+)?$/.test(spec) || spec.startsWith("node:")) continue;
       const ref = refs.get(spec) ?? {names: new Set<string>(), all: false};
       refs.set(spec, ref);
-      const head = code.slice(Math.max(0, at - 800), at), start = Math.max(head.lastIndexOf("import"), head.lastIndexOf("export"));
-      const clause = named && start >= 0 ? head.slice(start + 6).replace(/^\s*type\b/, "") : "";
+      // `at` counts in the text as written. The masked copy is shorter after every literal, so it cannot be cut there.
+      const head = text.slice(Math.max(0, at - 800), at);
+      const start = [...head.matchAll(/(?<![\w$.])(?:import|export)(?![\w$])/g)].at(-1);
+      const clause = named && start ? head.slice(start.index + 6).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").replace(/^\s*type\b/, "") : "";
       const braces = /\{([^}]*)\}/.exec(clause);
       if (!braces || /[;()=]/.test(clause) || clause.replace(braces[0], "").replace(",", "").trim()) ref.all = true;
       if (braces && !/[;()=]/.test(clause)) for (const part of braces[1]!.split(",")) {
@@ -69,16 +73,20 @@ export function analyze(name: string, text: string) {
       }
     }
     const lines = code.split("\n"), script = !testFile(name) && /\.[cm]?[jt]sx?$/i.test(name);
+    // `root` is the global object only in a module that takes it as a parameter, as the UMD wrapper does.
+    const globals = /\bfunction\s*\(\s*root\b/.test(code)
+      ? /\b(?:window|globalThis|root)\.([a-zA-Z_$][\w$]*)(\s*(?:\|\|=|\?\?=|=(?!=|>)))?/g
+      : /\b(?:window|globalThis)\.([a-zA-Z_$][\w$]*)(\s*(?:\|\|=|\?\?=|=(?!=|>)))?/g;
     let line = 0;
     for (const s of lines) {
       line++;
-      for (const [, key, set] of s.matchAll(/\b(?:window|globalThis|root)\.([a-zA-Z_$][\w$]*)(\s*(?:\|\|=|\?\?=|=(?!=|>)))?/g)) {
+      for (const [, key, set] of s.matchAll(globals)) {
         if (set && !testFile(name)) {
           provides.add(key!);
           symbols.push({name: key!, line});
         } else if (!set) uses.add(key!);
       }
-      const d = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|enum|type|const|let|var)\s+([\w$]+)/.exec(s);
+      const d = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|(?:const\s+)?enum|type|const|let|var)\s+([\w$]+)/.exec(s);
       if (d) symbols.push({ name: d[1]!, line });
       if (d && /^\s*export\b/.test(s)) exported.add(d[1]!);
       if (!script) continue;
@@ -148,7 +156,7 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
       // A path from the root of a site: the site's folder is the nearest one above the page that holds the file.
       const above = (dir: string): string[] => dir === "." ? [""] : [dir, ...above(path.dirname(dir))];
       const starts = spec.startsWith("/") ? above(path.dirname(file)).map(dir => path.join(dir, spec.slice(1))) : [path.join(path.dirname(file), spec)];
-      const bases = starts.flatMap(base => [base, base + "/index", ...(/\.[cm]?js$/.test(base) ? [base.replace(/js$/, "ts")] : [])]);
+      const bases = starts.flatMap(base => [base, base + "/index", ...(/\.[cm]?jsx?$/.test(base) ? [base.replace(/jsx?$/, "ts"), base.replace(/jsx?$/, "tsx")] : [])]);
       const base = starts[0]!;
       const candidates = /\.py$/i.test(file) ? [base + ".py", base + "/__init__.py"] : bases.flatMap(b => extensions.map(ext => b + ext));
       const target = candidates.find(p => paths.has(p));
@@ -163,7 +171,8 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
       const before = deps.size;
       const sub = "." + rest;
       let target = pkg.targets.get(sub);
-      if (!target) for (const [key, value] of pkg.targets) {
+      // `./features/*` is more exact than `./*`.
+      if (!target) for (const [key, value] of [...pkg.targets].sort((a, b) => b[0].indexOf("*") - a[0].indexOf("*"))) {
         const star = key.indexOf("*"), tail = key.length - star - 1;
         if (star < 0 || !sub.startsWith(key.slice(0, star)) || !sub.endsWith(key.slice(star + 1)) || sub.length < key.length - 1) continue;
         target = value.replace("*", sub.slice(star, sub.length - tail));
