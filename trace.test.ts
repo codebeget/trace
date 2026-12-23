@@ -309,3 +309,58 @@ test("a package import leads to the file that declares each imported name, and t
   assert.notEqual(trace(repo, {map:true}).hash, before);
   assert.deepEqual(links("apps/web/src/pay.ts"), []);
 });
+
+test("Claude Code: a subagent gets its hint in the checkout that its task names, and its transcript closes the turn", () => {
+  const {repo,put} = setup(), elsewhere = setup().repo;
+  put("ledger.ts", "export function reconcileLedger(){}");
+  const hook = (event: object) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {
+    cwd: elsewhere, encoding: "utf8", input: JSON.stringify({session_id: "PRIVATE_SESSION", cwd: elsewhere, ...event}),
+  }));
+  const task = "CHECKOUT: " + repo + ", already claimed.\nreconcile ledger PRIVATE_PROMPT";
+  const call = {hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: task, subagent_type: "general-purpose", run_in_background: true}};
+  const {updatedInput} = hook(call).hookSpecificOutput;
+  assert.ok(updatedInput.prompt.startsWith(task + "\n\n<trace-context>\n"));
+  assert.match(updatedInput.prompt, /ledger\.ts/);
+  assert.equal(updatedInput.run_in_background, true);
+  // A hook that runs twice adds one hint, and a subagent that reads no code gets none.
+  assert.equal(hook({...call, tool_input: updatedInput}).hookSpecificOutput.updatedInput.prompt, updatedInput.prompt);
+  assert.deepEqual(hook({...call, tool_input: {...call.tool_input, subagent_type: "web-fetch"}}), {});
+
+  put("ledger.ts", "export function reconcileLedger(){return 5}");
+  const usage = (output: number) => ({input_tokens: 5, cache_creation_input_tokens: 15, cache_read_input_tokens: 60, output_tokens: output});
+  const transcript = join(base, "agent.jsonl");
+  writeFileSync(transcript, [
+    {type: "user", message: {role: "user", content: updatedInput.prompt}},
+    {type: "assistant", requestId: "req-1", message: {usage: usage(1)}},
+    {type: "assistant", requestId: "req-1", message: {usage: usage(7)}},
+    "not json",
+    {type: "assistant", requestId: "req-2", message: {usage: usage(3)}},
+  ].map(row => typeof row === "string" ? row : JSON.stringify(row)).join("\n"));
+  const stop = {hook_event_name: "SubagentStop", agent_transcript_path: transcript};
+  assert.deepEqual(hook(stop), {});
+  hook(stop);
+  const [run, other] = stats(repo);
+  assert.ok(run && !other);
+  assert.deepEqual([run.source, run.changed, run.hits, run.requests, run.input, run.cached, run.output], ["claude", 1, 1, 2, 160, 120, 10]);
+  assert.deepEqual(stats(elsewhere), []);
+  assert.doesNotMatch(readFileSync(join(directory(repo),"runs.sqlite")).toString(), /PRIVATE_|ledger.ts|req-1/);
+});
+
+test("Claude Code: a prompt gets context, its turn counts only its own requests, and a broken event breaks nothing", () => {
+  const {repo,put} = setup();
+  put("ledger.ts", "export function reconcileLedger(){}");
+  const hook = (input: string) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {cwd: repo, encoding: "utf8", input}));
+  const event = (name: string, extra = {}) => JSON.stringify({hook_event_name: name, session_id: "s", cwd: repo, prompt_id: "p2", ...extra});
+  assert.match(hook(event("UserPromptSubmit", {prompt: "reconcile ledger"})).hookSpecificOutput.additionalContext, /ledger\.ts/);
+  const row = (promptId: string, requestId: string) => [
+    {type: "user", promptId, message: {content: "words"}},
+    {type: "assistant", requestId, message: {usage: {input_tokens: 10, cache_read_input_tokens: 30, output_tokens: 2}}},
+  ];
+  const transcript = join(base, "main.jsonl");
+  writeFileSync(transcript, [...row("p1","a"), ...row("p2","b"), ...row("p3","c")].map(r => JSON.stringify(r)).join("\n"));
+  hook(event("Stop", {transcript_path: transcript}));
+  assert.deepEqual([stats(repo)[0]!.requests, stats(repo)[0]!.input, stats(repo)[0]!.cached], [1, 40, 30]);
+  for (const broken of ["", "{", event("Stop", {transcript_path: join(base, "missing.jsonl")}), event("PreToolUse", {tool_name: "Agent"}), JSON.stringify({hook_event_name: "Stop"})]) {
+    assert.deepEqual(hook(broken), {});
+  }
+});

@@ -4,7 +4,7 @@ import { digest } from "./store.ts";
 import type { Entry } from "./graph.ts";
 
 export type Metrics = {
-  id?: number; source: "cli" | "library" | "codex" | "agent"; snapshot?: string; mode: string;
+  id?: number; source: "cli" | "library" | "codex" | "claude" | "agent"; snapshot?: string; mode: string;
   total: number; indexed: number; reused: number; bytes: number; edges: number;
   skipped: number; matches: number; scanMs: number; ms: number; ok: boolean; recorded: boolean;
   hints?: number; contextBytes?: number; baselineBytes?: number; hits?: number; changed?: number;

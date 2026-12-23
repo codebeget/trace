@@ -385,7 +385,7 @@ function shortlist(selected: Hit[], related: Hit[], tests: Hit[], focus?: Return
 }
 
 export type TurnId = {session: string; id: string};
-type Origin = {source: "cli" | "library"} | {source: "codex" | "agent"; turn: TurnId};
+type Origin = {source: "cli" | "library"} | {source: "codex" | "claude" | "agent"; turn: TurnId};
 function key(turn: TurnId) {
   if (!turn.session || !turn.id) throw Error("Expected a session and a turn ID");
   return digest(turn.session) + digest(turn.id);
