@@ -46,7 +46,10 @@ export function analyze(name: string, text: string) {
   const refs = new Map<string, {names: Set<string>; all: boolean}>();
   if (/\.(?:[cm]?[jt]sx?|html?|css)$/i.test(name)) {
     if (/\.html?$/i.test(name)) {
-      for (const [, spec] of text.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#\s]+\.(?:[cm]?js|css))/gi)) imports.add(spec!);
+      // An address with a scheme or a host is another site's file.
+      for (const [, spec] of text.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#\s]+\.(?:[cm]?js|css))/gi)) {
+        if (!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(spec!)) imports.add(spec!);
+      }
     }
     const specs = new Set<string>(), sites: [number, string, boolean][] = [];
     const code = maskLiterals(text, specs, " ", sites);
@@ -111,7 +114,10 @@ export function analyze(name: string, text: string) {
     refs: [...refs].map(([spec, {names, all}]) => ({spec, names: [...names], all})), text: testFile(name) ? null : countWords(text) };
 }
 
-export function connect(entries: Entry[], removed: Map<string, Set<string>>, packages: Packages = new Map()) {
+// How many imports were written and how many led to a file of the tree. An import of a published package leads outside.
+export type Tally = {relative: number; relativeFound: number; workspace: number; workspaceFound: number; outside: number};
+
+export function connect(entries: Entry[], removed: Map<string, Set<string>>, packages: Packages = new Map(), tally?: Tally) {
   const paths = new Map(entries.map(e => [e.path, e.facts.provides]));
   for (const [file, keys] of removed) paths.set(file, keys);
   const providers = new Map<string, Set<string>>();
@@ -139,18 +145,22 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
   return entries.map(({ path: file, hash, facts }) => {
     const deps = new Map<string, string>();
     for (const spec of facts.imports) {
-      const ref = spec.startsWith("/") ? "." + spec : spec;
-      const base = path.join(path.dirname(file), ref);
-      const bases = [base, base + "/index"];
-      if (/\.[cm]?js$/.test(base)) bases.push(base.replace(/js$/, "ts"));
+      // A path from the root of a site: the site's folder is the nearest one above the page that holds the file.
+      const above = (dir: string): string[] => dir === "." ? [""] : [dir, ...above(path.dirname(dir))];
+      const starts = spec.startsWith("/") ? above(path.dirname(file)).map(dir => path.join(dir, spec.slice(1))) : [path.join(path.dirname(file), spec)];
+      const bases = starts.flatMap(base => [base, base + "/index", ...(/\.[cm]?js$/.test(base) ? [base.replace(/js$/, "ts")] : [])]);
+      const base = starts[0]!;
       const candidates = /\.py$/i.test(file) ? [base + ".py", base + "/__init__.py"] : bases.flatMap(b => extensions.map(ext => b + ext));
       const target = candidates.find(p => paths.has(p));
+      if (tally) { tally.relative++; if (target) tally.relativeFound++; }
       if (target) deps.set(target, "import");
     }
     for (const {spec, names, all} of facts.refs) {
       const [, name, rest = ""] = /^((?:@[^/]+\/)?[^/]+)(\/.*)?$/.exec(spec)!;
       const pkg = packages.get(name!);
+      if (tally) tally[pkg ? "workspace" : "outside"]++;
       if (!pkg) continue;
+      const before = deps.size;
       const sub = "." + rest;
       let target = pkg.targets.get(sub);
       if (!target) for (const [key, value] of pkg.targets) {
@@ -168,6 +178,8 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
       }
       const main = entry ? within(pkg.dir, target ?? (rest ? "." + rest : "index")) : undefined;
       if (main && main !== file && !deps.has(main)) deps.set(main, "import");
+      // A second import of the same file adds no link and still counts as found.
+      if (tally && (deps.size > before || main || names.some(n => known?.get(n)?.length))) tally.workspaceFound++;
     }
     for (const key of facts.uses) for (const provider of providers.get(key) ?? []) {
       if (file !== provider && !deps.has(provider)) deps.set(provider, key);

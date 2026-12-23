@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { past, type PastChange } from "./history.ts";
 import { predict } from "./predict.ts";
 import { countWords } from "./text.ts";
-import { analyze, connect, directTests, eligible, manifest, maskLiterals, testFile, type Entry, type Graph, type Packages } from "./graph.ts";
+import { analyze, connect, directTests, eligible, manifest, maskLiterals, testFile, type Entry, type Graph, type Packages, type Tally } from "./graph.ts";
 import { digest, directory, readIndex, saveIndex, type Seen } from "./store.ts";
 import { attempt, confidence, finish, pair, record, runs, type Metrics, type Turn } from "./metrics.ts";
 
@@ -63,7 +63,7 @@ function candidates(root: string) {
   const all = (...args: string[]) => git(root, "ls-files", "-z", ...args, "--exclude-standard").split("\0").filter(Boolean);
   const ignored = new Set(all("--cached", "--ignored"));
   const present = [...new Set(all("--others", "--cached"))].filter(p => !ignored.has(p)).sort();
-  return {names: present.filter(eligible), manifests: present.filter(manifest), ignored};
+  return {names: present.filter(eligible), manifests: present.filter(manifest), ignored, present};
 }
 
 // The packages of the working tree, by the name that code imports them under.
@@ -484,6 +484,29 @@ export function trace(repo: string, q: Query, origin: Origin = {source: "library
     metrics.ms = elapsed(start);
     try { metrics.id = record(dir, metrics, turn); } catch { metrics.recorded = false; }
   }
+}
+
+// How much of the working tree the graph holds, and why the rest is left out. Read it before trusting a "no callers" answer.
+export function coverage(repo: string) {
+  const root = top(repo), {names, manifests, present} = candidates(root);
+  const entries: Entry[] = [], unread: string[] = [], others = new Map<string, number>();
+  for (const path of names) {
+    const file = read(root, path);
+    if (file) entries.push({path, hash: file.hash, facts: analyze(path, file.bytes.toString())});
+    else unread.push(path);
+  }
+  for (const path of present) if (!eligible(path)) {
+    const kind = /\.(?:[cm]?[jt]sx?|sql|css|html?|py|go|rs|java|kt|rb|cs|swift)$/i.test(path) ? "left out by its path" : (/\.[\w-]+$/.exec(path)?.[0] ?? "no extension").toLowerCase();
+    others.set(kind, (others.get(kind) ?? 0) + 1);
+  }
+  const tally: Tally = {relative: 0, relativeFound: 0, workspace: 0, workspaceFound: 0, outside: 0};
+  const graph = connect(entries, new Map(), workspace(root, manifests).packages, tally);
+  const linked = new Set(graph.flatMap(file => file.imports.length ? [file.path, ...file.imports.map(link => link.path)] : []));
+  return {
+    files: present.length, indexed: entries.length, unread, notSource: Object.fromEntries([...others].sort((a, b) => b[1] - a[1])),
+    packages: manifests.length, links: graph.reduce((n, file) => n + file.imports.length, 0), imports: tally,
+    alone: entries.filter(e => !linked.has(e.path)).map(e => e.path),
+  };
 }
 
 export const stats = (repo: string) => runs(directory(top(repo)));

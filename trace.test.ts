@@ -408,3 +408,15 @@ test("a file that the request names leads, with what it uses and what tests it, 
   assert.match(hint, /src\/readings\/store\.ts/);
   assert.doesNotMatch(hint, /investor-story/);
 });
+
+test("a page links to the files of its own site, and to no file of another site", () => {
+  const {repo,put} = setup();
+  put("site/docs/guide/start.html", '<link href="/assets/site.css"><script src="https://cdn.example/lib.js"></script><script src="//cdn.example/app.js"></script><script src="../docs.js"></script>');
+  put("site/assets/site.css", "body{}");
+  put("site/docs/docs.js", "export {}");
+  put("assets/site.css", "body{}");
+  put("lib.js", "export {}");
+  put("app.js", "export {}");
+  const page = trace(repo, {map:true}).files.find(f => f.path === "site/docs/guide/start.html")!;
+  assert.deepEqual(page.imports.map((link: {path:string}) => link.path).sort(), ["site/assets/site.css", "site/docs/docs.js"]);
+});

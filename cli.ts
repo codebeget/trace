@@ -1,8 +1,8 @@
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { recordComparison, stats, trace } from "./index.ts";
+import { coverage, recordComparison, stats, trace } from "./index.ts";
 
-const usage = `node trace/run.mjs <repo> [--json | --context] [--limit 8] <task | --file path | --symbol name | --changes | --map | --stats>
+const usage = `node trace/run.mjs <repo> [--json | --context] [--limit 8] <task | --file path | --symbol name | --changes | --map | --stats | --coverage>
 node trace/run.mjs <repo> --dashboard [--port 8766]
 node trace/run.mjs <repo> --source-only [--model MODEL] [--effort LEVEL] [--json] [task or stdin]
 node trace/run.mjs <repo> --pair ID --baseline INPUT_WITHOUT_TRACE --input INPUT_WITH_TRACE
@@ -11,12 +11,12 @@ File paths are relative to the Git root. Use -- before tasks beginning with a da
 try {
   const { values: v, positionals: [root, ...task] } = parseArgs({allowPositionals: true, options: {
     file: {type: "string"}, symbol: {type: "string"}, limit: {type: "string"}, changes: {type: "boolean"},
-    map: {type: "boolean"}, stats: {type: "boolean"}, json: {type: "boolean"}, help: {type: "boolean"},
+    map: {type: "boolean"}, stats: {type: "boolean"}, coverage: {type: "boolean"}, json: {type: "boolean"}, help: {type: "boolean"},
     context: {type:"boolean"}, dashboard: {type:"boolean"}, port: {type:"string"},
     "source-only": {type:"boolean"}, model: {type:"string"}, effort: {type:"string"},
     pair: {type:"string"}, baseline: {type:"string"}, input: {type:"string"},
   }});
-  const operations = [v.dashboard, v.stats, v.pair, v.changes, v.map, v.file, v.symbol, task.length].filter(Boolean);
+  const operations = [v.dashboard, v.stats, v.coverage, v.pair, v.changes, v.map, v.file, v.symbol, task.length].filter(Boolean);
   if (v.help) console.log(usage);
   else if (v["source-only"]) {
     if (!root || Object.keys(v).some(k => !["source-only","model","effort","json"].includes(k)) ||
@@ -45,6 +45,18 @@ try {
     if (![v.pair, v.input, v.baseline].every(s => s && /^\d+$/.test(s))) throw Error(usage);
     recordComparison(root, Number(v.pair), Number(v.baseline), Number(v.input));
     console.log("Paired input tokens saved", Number(v.baseline) - Number(v.input));
+  } else if (v.coverage) {
+    const c = coverage(root), share = (part: number, whole: number) => whole ? (100 * part / whole).toFixed(1) + "%" : "none";
+    if (v.json) console.log(JSON.stringify(c));
+    else console.log([
+      `${c.indexed} of ${c.files} files are source and in the graph, in ${c.packages} packages, with ${c.links} links`,
+      `relative imports that lead to a file   ${c.imports.relativeFound} of ${c.imports.relative} (${share(c.imports.relativeFound, c.imports.relative)})`,
+      `workspace imports that lead to a file  ${c.imports.workspaceFound} of ${c.imports.workspace} (${share(c.imports.workspaceFound, c.imports.workspace)})`,
+      `imports of packages from outside       ${c.imports.outside}`,
+      `source files that could not be read    ${c.unread.length}${c.unread.length ? ": " + c.unread.slice(0, 5).join(", ") : ""}`,
+      `source files with no link at all       ${c.alone.length}`,
+      `not in the graph: ` + Object.entries(c.notSource).slice(0, 10).map(([kind, n]) => `${n} ${kind}`).join(", "),
+    ].join("\n"));
   } else if (v.stats) {
     const runs = stats(root);
     console.log(v.json ? JSON.stringify(runs) : runs.length ? runs.map(r =>
