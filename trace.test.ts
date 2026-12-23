@@ -318,7 +318,8 @@ test("Claude Code: a subagent gets its hint in the checkout that its task names,
   }));
   const task = "CHECKOUT: " + repo + ", already claimed.\nreconcile ledger PRIVATE_PROMPT";
   const call = {hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: task, subagent_type: "general-purpose", run_in_background: true}};
-  const start = (type: string) => hook({hook_event_name: "SubagentStart", agent_id: "a1", agent_type: type});
+  let started = 0;
+  const start = (type: string) => hook({hook_event_name: "SubagentStart", agent_id: "agent-" + ++started, agent_type: type});
   // The task is never rewritten: a changed call is reviewed a second time. The hint waits for the subagent's start.
   assert.deepEqual(hook(call), {});
   assert.deepEqual(start("Explore"), {});
@@ -364,8 +365,18 @@ test("Claude Code: a prompt gets context, its turn counts only its own requests,
   ];
   const transcript = join(base, "main.jsonl");
   writeFileSync(transcript, [...row("p1","a"), ...row("p2","b"), ...row("p3","c")].map(r => JSON.stringify(r)).join("\n"));
+  // A helper's report arrives in the middle of the turn as the same prompt again. It gets no hint and opens no new turn.
+  assert.deepEqual(hook(event("UserPromptSubmit", {prompt: "<task-notification>reconcile ledger</task-notification>", transcript_path: transcript})), {});
   hook(event("Stop", {transcript_path: transcript}));
   assert.deepEqual([stats(repo)[0]!.requests, stats(repo)[0]!.input, stats(repo)[0]!.cached], [1, 40, 30]);
+  // A subagent that is resumed starts again without a task: it takes no hint that waits for another.
+  const startOf = (agent: string) => hook(JSON.stringify({hook_event_name: "SubagentStart", session_id: "s", cwd: repo, agent_id: agent, agent_type: "general-purpose"}));
+  const call = () => hook(JSON.stringify({hook_event_name: "PreToolUse", tool_name: "Agent", session_id: "s", cwd: repo, tool_input: {prompt: "reconcile ledger", subagent_type: "general-purpose"}}));
+  call();
+  assert.ok(startOf("first").hookSpecificOutput);
+  call();
+  assert.deepEqual(startOf("first"), {});
+  assert.ok(startOf("second").hookSpecificOutput);
   for (const broken of ["", "{", event("Stop", {transcript_path: join(base, "missing.jsonl")}), event("PreToolUse", {tool_name: "Agent"}), JSON.stringify({hook_event_name: "Stop"})]) {
     assert.deepEqual(hook(broken), {});
   }

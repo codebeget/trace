@@ -4,11 +4,12 @@
 //   UserPromptSubmit      the prompt and its `prompt_id`. Context that is returned reaches the model with the prompt.
 //   PreToolUse on Agent   the task of a subagent before it starts. Only here can a hook read that task.
 //   SubagentStart         the subagent's id and type, and no task. Context that is returned reaches the subagent.
-//                         It follows its PreToolUse within about 30 ms, also when several subagents start in one message.
+//                         In the default mode it follows its PreToolUse within about 30 ms. In auto mode, where each
+//                         call is reviewed first, two calls of one message were seen before either start.
 //   SubagentStop          the path of the subagent's transcript. No hook reports token use, so it is read from there.
 //   Stop, Interrupt       the end of a turn of the main conversation.
 // A hook must never break the session that it serves: on any error it prints `{}` and exits with 0.
-import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { closeTurn, top, trace, type TurnId, type Usage } from "./index.ts";
@@ -20,7 +21,7 @@ const NO_CODE = /^(?:claude-code-guide|web-fetch|statusline-setup)$/;
 type Event = {
   hook_event_name?: string; session_id?: string; cwd?: string; prompt?: string; prompt_id?: string;
   transcript_path?: string; agent_transcript_path?: string;
-  tool_name?: string; tool_input?: {prompt?: unknown; subagent_type?: unknown}; agent_type?: unknown;
+  tool_name?: string; tool_input?: {prompt?: unknown; subagent_type?: unknown}; agent_type?: unknown; agent_id?: unknown;
 };
 
 const LABEL = /\b(?:checkout|worktree|working (?:tree|directory|folder)|repository|repo|cwd)\b/i;
@@ -73,8 +74,27 @@ function taskOf(brief: string) {
 //           Rewriting the task instead would make a permission check review the call a second time.
 //   turn-*  where a turn began, because the folder that a brief names, or the session's own folder, can be another
 //           one when the turn ends.
-const session = (id: string) => directory("claude-code\0" + id);
+//   seen-*  that a subagent has started once. One that is resumed starts again without a task, and gets no hint.
+// The folders of all sessions stand in one place, so that an old one can be found and removed.
+const sessions = () => directory("claude-code");
+function session(id: string) {
+  const dir = join(sessions(), digest(id).slice(0, 32));
+  mkdirSync(dir, {recursive: true, mode: 0o700});
+  return dir;
+}
 const HINT_WAITS_MS = 1500, TURN_KEPT_MS = 2 * 24 * 3600 * 1000;
+
+// Hints that nobody took hold paths, and a session that ended leaves its folder. Both go at the next prompt or stop.
+function sweep(own: string) {
+  const now = Date.now(), old = (file: string, ms: number) => { try { return !(now - statSync(file).mtimeMs < ms); } catch { return false; } };
+  try {
+    for (const name of readdirSync(own)) if (name.startsWith("hint-") && old(join(own, name), HINT_WAITS_MS)) rmSync(join(own, name), {force: true});
+    for (const name of readdirSync(sessions())) {
+      const dir = join(sessions(), name);
+      if (dir !== own && old(dir, TURN_KEPT_MS) && readdirSync(dir).every(file => old(join(dir, file), TURN_KEPT_MS))) rmSync(dir, {recursive: true, force: true});
+    }
+  } catch { /* Another hook is sweeping. */ }
+}
 
 // One file for each task, so a call that was refused and made again leaves one hint. A task without a hint leaves an
 // empty one, which says that a subagent is about to start.
@@ -91,7 +111,7 @@ function take(dir: string, type: string) {
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
     try {
-      if (!(now - statSync(file).mtimeMs < (name.startsWith("turn-") ? TURN_KEPT_MS : HINT_WAITS_MS))) { rmSync(file, {force: true}); continue; }
+      if (!(now - statSync(file).mtimeMs < (name.startsWith("hint-") ? HINT_WAITS_MS : TURN_KEPT_MS))) { rmSync(file, {force: true}); continue; }
       if (!name.startsWith("hint-") || !name.endsWith(".json")) continue;
       const held = JSON.parse(readFileSync(file, "utf8"));
       // A call that names no type starts the default one.
@@ -109,11 +129,16 @@ function take(dir: string, type: string) {
 
 type Began = {root: string; from?: number};
 const turnFile = (dir: string, turn: TurnId) => join(dir, "turn-" + digest(turn.session + "\0" + turn.id).slice(0, 32) + ".json");
-const begin = (dir: string, turn: TurnId, began: Began) => writeFileSync(turnFile(dir, turn), JSON.stringify(began), {mode: 0o600});
-function began(dir: string, turn: TurnId): Began | undefined {
+// A message that arrives in the middle of a turn submits the same prompt again. The turn began the first time.
+function begin(dir: string, turn: TurnId, began: Began) {
+  try { writeFileSync(turnFile(dir, turn), JSON.stringify(began), {mode: 0o600, flag: "wx"}); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+}
+// The file stays until it is old: a subagent that is resumed stops a second time, and its later requests count too.
+function began(dir: string, turn: TurnId, ends = false): Began | undefined {
   try {
     const kept = JSON.parse(readFileSync(turnFile(dir, turn), "utf8"));
-    rmSync(turnFile(dir, turn), {force: true});
+    if (ends) rmSync(turnFile(dir, turn), {force: true});
     if (typeof kept.root === "string") return {root: kept.root, ...(Number.isSafeInteger(kept.from) ? {from: kept.from} : {})};
   } catch { /* A turn that began before the hooks were installed. */ }
 }
@@ -172,6 +197,9 @@ function readTranscript(path: string, promptId?: string, from = 0) {
   return {task, requests};
 }
 
+// The runs of a benchmark go through the same hooks. They are kept apart from the runs of real work.
+const source = process.env.TRACE_BENCH ? "bench" : "claude";
+
 function run(event: Event) {
   const {hook_event_name: name, session_id: id, cwd} = event;
   if (typeof id !== "string" || !id || typeof cwd !== "string") return;
@@ -181,7 +209,11 @@ function run(event: Event) {
     // A slash command is one word after the slash. A prompt that begins with a path is a prompt.
     if (typeof prompt !== "string" || !prompt.trim() || /^\/[\w:-]+(?:\s|$)/.test(prompt)) return;
     const turn = typeof promptId === "string" && promptId ? {session: id, id: promptId} : undefined;
-    const {context} = trace(cwd, {prompt: prompt.slice(0, 8192), limit: 6}, turn ? {source: "claude", turn} : {source: "library"});
+    sweep(session(id));
+    // The harness also submits its own notices as prompts: a helper's report, a finished command. They ask nothing
+    // about the code, and the turn still counts.
+    const notice = /^\s*<[a-z][\w-]*[\s>]/.test(prompt);
+    const {context} = notice ? {context: ""} : trace(cwd, {prompt: prompt.slice(0, 8192), limit: 6}, turn ? {source, turn} : {source: "library"});
     if (turn) {
       let from = 0;
       try { from = statSync(event.transcript_path ?? "").size; } catch { /* No transcript yet: read all of it at the end. */ }
@@ -194,13 +226,16 @@ function run(event: Event) {
     const {prompt, subagent_type: type} = event.tool_input ?? {};
     if (typeof prompt !== "string" || !prompt.trim() || (typeof type === "string" && NO_CODE.test(type))) return;
     const root = workTree(prompt, cwd), turn = agentTurn(id, prompt), dir = session(id);
-    const {context} = trace(root, {prompt: taskOf(prompt).slice(0, 8192), mentions: prompt.slice(0, 16384), limit: 6}, {source: "claude", turn});
+    const {context} = trace(root, {prompt: taskOf(prompt).slice(0, 8192), mentions: prompt.slice(0, 16384), limit: 6}, {source, turn});
     begin(dir, turn, {root: top(root)});
     hold(dir, typeof type === "string" ? type : "", prompt, context);
   }
 
   if (name === "SubagentStart") {
-    const context = take(session(id), typeof event.agent_type === "string" ? event.agent_type : "");
+    const dir = session(id), seen = join(dir, "seen-" + digest(String(event.agent_id ?? "")).slice(0, 32));
+    if (typeof event.agent_id === "string" && existsSync(seen)) return;
+    writeFileSync(seen, "", {mode: 0o600});
+    const context = take(dir, typeof event.agent_type === "string" ? event.agent_type : "");
     if (context) return {hookSpecificOutput: {hookEventName: name, additionalContext: context}};
   }
 
@@ -213,8 +248,10 @@ function run(event: Event) {
   }
 
   if ((name === "Stop" || name === "Interrupt") && typeof event.prompt_id === "string" && event.prompt_id) {
-    const turn = {session: id, id: event.prompt_id}, start = began(session(id), turn);
+    // A prompt ends once. Its record goes with it.
+    const turn = {session: id, id: event.prompt_id}, start = began(session(id), turn, true);
     if (!start) return;
+    sweep(session(id));
     let requests = new Map<string, Usage>();
     // The edits of the turn are compared also when its transcript cannot be read.
     try { if (typeof event.transcript_path === "string") requests = readTranscript(event.transcript_path, event.prompt_id, start.from).requests; } catch { /* Counted as no requests. */ }

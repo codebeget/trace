@@ -4,7 +4,7 @@ import { digest } from "./store.ts";
 import type { Entry } from "./graph.ts";
 
 export type Metrics = {
-  id?: number; source: "cli" | "library" | "codex" | "claude" | "agent"; snapshot?: string; mode: string;
+  id?: number; source: "cli" | "library" | "codex" | "claude" | "bench" | "agent"; snapshot?: string; mode: string;
   total: number; indexed: number; reused: number; bytes: number; edges: number;
   skipped: number; matches: number; scanMs: number; ms: number; ok: boolean; recorded: boolean; opened?: number;
   hints?: number; contextBytes?: number; baselineBytes?: number; hits?: number; changed?: number;
@@ -148,7 +148,7 @@ export function recordBenchmark(dir: string, comparison: Comparison) {
   const detail = JSON.stringify({at,task,model,snapshot,without:validate(comparison.without),with:validate(comparison.with),treatment,controls,rateCard});
   database(dir, true, db => {
     db.prepare("INSERT OR IGNORE INTO benchmarks VALUES (?,?,?)").run(at, snapshot, detail);
-    db.exec("DELETE FROM benchmarks WHERE rowid IN (SELECT rowid FROM benchmarks ORDER BY at DESC, snapshot LIMIT -1 OFFSET 64)");
+    db.exec("DELETE FROM benchmarks WHERE rowid IN (SELECT rowid FROM benchmarks ORDER BY at DESC, snapshot LIMIT -1 OFFSET 512)");
   });
 }
 

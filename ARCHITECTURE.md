@@ -103,7 +103,7 @@ A new turn supersedes pending work in the same session. Overlapping sessions sup
 
 [`claude.ts`](claude.ts) keeps two kinds of small files in a private folder for each session, beside the caches and never in SQLite. A `hint-` file holds a hint for the moment between a subagent's task and its start, at most 1.5 seconds. A `turn-` file holds the Git root where a turn began, and for a prompt the size of the transcript at that moment, so the turn is closed in the right place and only its own requests are read.
 
-Three limits are known. Claude Code gives a hook no id that joins a subagent's task to its start, so Trace relies on their order. When two hints wait at one start, it gives none. Two subagents with the same task in one session count as one run. Two subagents that work in the same tree at the same time get no edit credited, as with any overlapping sessions.
+Four limits are known. Claude Code gives a hook no id that joins a subagent's task to its start, so Trace relies on their order. When two hints wait at one start, it gives none. In auto mode two calls of one message are both reviewed before either subagent starts, so there parallel subagents get no hint. A subagent that works in the same tree as the prompt that started it overlaps with that prompt, and no edit is credited to either. Two subagents with the same task in one session count as one run. Two subagents that work in the same tree at the same time get no edit credited, as with any overlapping sessions.
 
 ## Storage and recovery
 

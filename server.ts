@@ -10,20 +10,24 @@ const PAGES: Record<string, string> = {"/": "dashboard.html", "/map": "map.html"
 export function serve(repo: string, port = 8766) {
   const root = top(repo), dir = directory(root);
   const cpu = cpus()[0]?.model || process.arch;
+  // One scan serves the requests of the next two seconds.
+  let kept: {at: number; map: ReturnType<typeof atlas>} | undefined;
+  const map = () => (kept && Date.now() - kept.at < 2000 ? kept : kept = {at: Date.now(), map: atlas(root)}).map;
   const server = createServer((req, res) => {
     const host = "127.0.0.1:" + req.socket.localPort;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
-    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== "http://" + host))
+    // A page of another site can send a request here and cannot read the answer. It still made the server scan.
+    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== "http://" + host) || req.headers["sec-fetch-site"] === "cross-site")
       return res.writeHead(403).end();
     if (req.method !== "GET") return res.writeHead(405).end();
     try {
       const url = new URL(req.url ?? "/", "http://" + host);
       const json = (body: unknown) => res.writeHead(200, {"Content-Type": "application/json"}).end(JSON.stringify(body));
       if (url.pathname === "/api/runs") return json({cpu, runs: runs(dir), comparisons: comparisons(dir)});
-      if (url.pathname === "/api/map") return json(atlas(root));
+      if (url.pathname === "/api/map") return json(map());
       if (url.pathname === "/api/file") {
         const entry = fileEntry(root, url.searchParams.get("path") ?? "");
         return entry ? json(entry) : res.writeHead(404).end();

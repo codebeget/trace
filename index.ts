@@ -446,7 +446,7 @@ function shortlist(selected: Hit[], related: Hit[], tests: Hit[], focus?: Return
 }
 
 export type TurnId = {session: string; id: string};
-type Origin = {source: "cli" | "library"} | {source: "codex" | "claude" | "agent"; turn: TurnId};
+type Origin = {source: "cli" | "library"} | {source: "codex" | "claude" | "bench" | "agent"; turn: TurnId};
 function key(turn: TurnId) {
   if (!turn.session || !turn.id) throw Error("Expected a session and a turn ID");
   return digest(turn.session) + digest(turn.id);
@@ -548,7 +548,7 @@ export function atlas(repo: string) {
   // A file belongs to the deepest package around it, and outside every package to its top folder.
   const groupOf = (path: string) => homes.find(home => path.startsWith(home.dir + "/")) ?? {name: path.includes("/") ? path.split("/")[0]! : "(top)", dir: path.includes("/") ? path.split("/")[0]! : ""};
   const groups = new Map<string, {name: string; dir: string; files: number; tests: number; inside: number}>();
-  const between = new Map<string, number>(), usedBy = new Map<string, number>(), home = new Map<string, string>();
+  const between = new Map<string, [links: number, fromTests: number]>(), usedBy = new Map<string, number>(), home = new Map<string, string>();
   for (const {path} of s.graph) {
     const group = groupOf(path), row = groups.get(group.dir) ?? {...group, files: 0, tests: 0, inside: 0};
     groups.set(group.dir, row);
@@ -560,7 +560,12 @@ export function atlas(repo: string) {
     const from = home.get(file.path)!, to = home.get(link.path);
     if (to === undefined) continue;
     if (from === to) groups.get(from)!.inside++;
-    else between.set(from + "\0" + to, (between.get(from + "\0" + to) ?? 0) + 1);
+    else {
+      const count = between.get(from + "\0" + to) ?? [0, 0];
+      between.set(from + "\0" + to, count);
+      count[0]++;
+      if (testFile(file.path)) count[1]++;
+    }
   }
   const facts = new Map(s.files.map(e => [e.path, e.facts]));
   return {
@@ -568,12 +573,15 @@ export function atlas(repo: string) {
     stages: {
       found: s.all.length, source: s.files.length + s.unread.length, notSource: s.notSource, read: s.files.length, unread: s.unread.length,
       opened: s.metrics.opened ?? 0, reused: s.metrics.reused, bytes: s.metrics.bytes, packages: s.packages.size,
-      symbols: s.graph.reduce((n, file) => n + file.symbols.length, 0), exported: s.files.reduce((n, e) => n + e.facts.exported.size, 0),
+      // A name counts once in its file: `const X` and `type X` are one name. Names inside a function are counted apart.
+      symbols: s.graph.reduce((n, file) => n + new Set(file.symbols.filter(symbol => !symbol.local).map(symbol => symbol.name)).size, 0),
+      locals: s.graph.reduce((n, file) => n + file.symbols.filter(symbol => symbol.local).length, 0), exported: s.files.reduce((n, e) => n + e.facts.exported.size, 0),
       functions: s.files.reduce((n, e) => n + e.facts.functions.size, 0), words: s.files.reduce((n, e) => n + (e.facts.text?.times.size ?? 0), 0),
       imports: s.tally, links: s.metrics.edges,
     },
     groups: [...groups.values()],
-    edges: [...between].map(([key, links]) => [...key.split("\0"), links] as [string, string, number]),
+    // From, to, all links, and how many of them a test file makes.
+    edges: [...between].map(([key, [links, fromTests]]) => [...key.split("\0"), links, fromTests] as [string, string, number, number]),
     files: s.graph.map(file => ({path: file.path, group: home.get(file.path)!, uses: file.imports.length, usedBy: usedBy.get(file.path) ?? 0,
       symbols: file.symbols.length, test: testFile(file.path), words: facts.get(file.path)?.text?.length ?? 0})),
   };
@@ -591,7 +599,7 @@ export function fileEntry(repo: string, name: string) {
     uses: node.imports, usedBy: users.filter(user => !testFile(user.path)), tests: users.filter(user => testFile(user.path)),
     outside: facts.refs.map(ref => ref.spec).filter(spec => !/^\.{1,2}\//.test(spec) && !s.packages.has(/^((?:@[^/]+\/)?[^/]+)/.exec(spec)![1]!)),
     words: facts.text ? [...facts.text.times].sort((a, b) => b[1] - a[1]).slice(0, 18) : [],
-    wordCount: facts.text?.length ?? 0,
+    wordCount: facts.text?.length ?? null,
   };
 }
 
