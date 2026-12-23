@@ -50,6 +50,27 @@ Review [what can reach the model](ARCHITECTURE.md#what-leaves-the-process) befor
 
    Look for `source: "codex"` and compare `requests` with `measured`. The normal hooks leave the agent's tools and skills available. The optional `--source-only` launcher changes that environment.
 
+## Connect Claude Code
+
+The [Claude Code adapter](claude.ts) needs no change to a prompt or an agent definition. Review [what can reach the model](ARCHITECTURE.md#what-leaves-the-process) first.
+
+1. Use the hooks as a plugin, or merge [`hooks/hooks.json`](hooks/hooks.json) into `.claude/settings.local.json` with the absolute path of `run.mjs` in place of `${CLAUDE_PLUGIN_ROOT}`. Set `TRACE_CACHE_DIR` in the command if the hooks and the CLI should share one history.
+2. Ask a question about the code. Then inspect the newest record.
+
+   ```sh
+   node trace/run.mjs . --stats --json
+   ```
+
+   Look for `source: "claude"`, and compare `requests` with `measured`.
+
+| Event | What Trace does |
+| --- | --- |
+| `UserPromptSubmit` | Returns the hint as `additionalContext`. |
+| `PreToolUse` on `Agent` | Appends the hint to the subagent's task inside `<trace-context>`. No other hook can read that task. The hint is for the first Git root that the task names, so an orchestrator in one folder can start helpers in other checkouts. |
+| `SubagentStop`, `Stop`, `Interrupt` | Reads token use from the transcript, one count per model request, and compares the files with those at the start of the turn. |
+
+Claude Code reports token use to no hook, and its transcript format is internal. The adapter checks every field that it reads and passes over a line that does not fit. A hook error prints `{}`, so Trace cannot stop a session.
+
 ## Inspect local analytics
 
 ```sh

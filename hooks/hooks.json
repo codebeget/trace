@@ -1,0 +1,10 @@
+{
+  "description": "Trace: hand each prompt and each subagent the files it is likely to need, and record what the turn cost.",
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 10}]}],
+    "PreToolUse": [{"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 10}]}],
+    "SubagentStop": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 20}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 20}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 5}]}]
+  }
+}

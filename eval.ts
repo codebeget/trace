@@ -27,7 +27,8 @@ for (const {id, text, commit} of tasks) {
   const files = paths(result.files), wider = [...files, ...paths(result.related)];
   rows.push({id, changed: changed.length, listed: files.length, right: right(files), widerListed: wider.length, widerRight: right(wider),
     hinted: result.hints.filter(path => !testFile(path)).length, hintRight: right(result.hints), bytes: Buffer.byteLength(result.context),
-    score: (result.files[0] as Hit | undefined)?.score ?? null, ms: result.metrics.ms});
+    score: (result.files[0] as Hit | undefined)?.score ?? null, ms: result.metrics.ms,
+    ranked: (result.files as Hit[]).map(hit => [hit.score ?? null, changed.includes(hit.path) ? 1 : 0])});
 }
 const sum = (field: keyof typeof rows[number]) => rows.reduce((n, row) => n + Number(row[field] ?? 0), 0);
 const share = (part: number, whole: number) => whole ? Math.round(1000 * part / whole) / 10 : 0;
