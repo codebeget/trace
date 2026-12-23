@@ -49,7 +49,7 @@ svg{display:block}
 .node.picked rect{stroke:var(--accent);stroke-width:2}
 .link{fill:none;stroke:var(--sub);opacity:.16}
 .dim .link{opacity:.04}
-.dim .node{opacity:.32}
+.dim .node{opacity:.55}
 .dim .node.on,.dim .node.picked{opacity:1}
 .dim .link.on{opacity:.85;stroke:var(--accent)}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr);gap:0 28px;margin-top:14px}
@@ -87,9 +87,10 @@ svg{display:block}
   </section>
   <section aria-labelledby="t2">
     <h2 id="t2">Packages and the links between them</h2>
-    <p class="lede">A box is a package, or a top folder that belongs to none. A line runs down from a package to one that it imports, so what everything rests on stands at the bottom. Point at a box to see its links. Select it to list its files.</p>
+    <p class="lede">A box is a package, or a top folder that belongs to none. The number is its source files, tests not counted. A line runs down from a package to one that it imports, so what everything rests on stands at the bottom. Point at a box to see its links. Select it to list its files.</p>
     <div id="chart" role="group" aria-label="Packages of the working tree and their imports"></div>
-    <p class="sub" id="apart" style="margin-top:8px"></p>
+    <p class="sub" id="upward" style="margin-top:8px"></p>
+    <p class="sub" id="apart" style="margin-top:4px"></p>
   </section>
   <section aria-labelledby="t3">
     <h2 id="t3">One file in the index</h2>
@@ -119,8 +120,8 @@ function stages() {
     ['Files in the tree', num(s.found), `tracked by Git or new, and not ignored`],
     ['Source files', num(s.source), `<b>${num(s.found - s.source)}</b> are left out: ${kinds}${rule ? `, and ${num(rule)} by a rule of the path (fixtures, built files, names like credentials)` : ''}`],
     ['Read', num(s.read), `<b>${num(s.opened)}</b> opened in this scan, the rest looked unchanged${s.unread ? `. <b>${num(s.unread)}</b> passed over: too large, binary, a link or unreadable` : ''}`],
-    ['Facts', num(s.symbols), `declarations, <b>${num(s.exported)}</b> of them exported, in <b>${num(s.packages)}</b> packages. ${num(s.words)} word counts`],
-    ['Links', num(s.links), `<b>${share(s.imports.relativeFound, s.imports.relative)}</b> of ${num(s.imports.relative)} file imports and <b>${share(s.imports.workspaceFound, s.imports.workspace)}</b> of ${num(s.imports.workspace)} package imports led to a file. ${num(s.imports.outside)} imports of outside packages are not followed`],
+    ['Facts', num(s.symbols), `names declared at the top level of a file, <b>${num(s.exported)}</b> of them exported, in <b>${num(s.packages)}</b> packages. <b>${num(s.locals)}</b> more are declared inside functions`],
+    ['Links', num(s.links), `between files, each pair counted once. <b>${share(s.imports.relativeFound, s.imports.relative)}</b> of ${num(s.imports.relative)} file imports and <b>${share(s.imports.workspaceFound, s.imports.workspace)}</b> of ${num(s.imports.workspace)} package imports led to a file. ${num(s.imports.outside)} imports of outside packages are not followed`],
     ['Index', size(map.indexBytes), `on disk for this tree. This scan took <b>${num(Math.round(map.scanMs))} ms</b>`],
   ]
   $('stages').innerHTML = cells.map(([name, value, note]) => `<li><h3>${name}</h3><strong>${value}</strong><p>${note}</p></li>`).join('')
@@ -128,8 +129,9 @@ function stages() {
 
 function chart() {
   const out = new Map(), weight = new Map(), linked = new Set()
-  for (const [from, to, n] of map.edges) {
-    out.set(from, [...out.get(from) ?? [], to])
+  for (const [from, to, n, fromTests] of map.edges) {
+    // The layers follow what the code imports. A link that only a test makes is drawn and decides no layer.
+    if (n > fromTests) out.set(from, [...out.get(from) ?? [], to])
     weight.set(from, (weight.get(from) ?? 0) + n); weight.set(to, (weight.get(to) ?? 0) + n)
     linked.add(from); linked.add(to)
   }
@@ -173,9 +175,14 @@ function chart() {
   const label = g => g.name.length > 21 ? g.name.slice(0, 20) + '…' : g.name
   const box = g => { const p = at.get(g.dir)
     return `<g class="node" tabindex="0" role="button" data-dir="${safe(g.dir)}" aria-label="${safe(g.name)}: ${g.files} files, ${g.tests} tests" transform="translate(${p.x} ${p.y})"><title>${safe(g.name)} · ${safe(g.dir || 'top folder')}</title><rect width="${W}" height="${H}" rx="6"/><text x="9" y="17">${safe(label(g))}</text><text class="n" x="${W - 8}" y="17">${g.files}</text></g>` }
-  $('chart').innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${groups.length} packages and ${map.edges.length} links between them">${map.edges.map(curve).join('')}${groups.map(box).join('')}</svg>`
+  $('chart').innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="group" aria-label="${groups.length} packages and ${map.edges.length} links between them">${map.edges.map(curve).join('')}${groups.map(box).join('')}</svg>`
   const alone = map.groups.filter(g => !linked.has(g.dir))
-  $('apart').innerHTML = alone.length ? 'With no link to another package: ' + alone.map(g => `<button class="tag" data-dir="${safe(g.dir)}" style="cursor:pointer;background:none">${safe(g.name)} ${g.files + g.tests}</button>`).join(' ') : ''
+  // A link that runs up closes a circle of imports, or comes from a test.
+  const up = map.edges.filter(([from, to]) => at.get(to).y <= at.get(from).y)
+  const circle = up.filter(([, , n, fromTests]) => n > fromTests).map(([from, to]) => `${map.groups.find(g => g.dir === from).name} → ${map.groups.find(g => g.dir === to).name}`)
+  $('upward').textContent = up.length ? `${up.length} of ${map.edges.length} links run upward: ${up.length - circle.length} come only from tests`
+    + (circle.length ? `, and ${circle.length} close a circle of imports (${circle.slice(0, 4).join(', ')}${circle.length > 4 ? ', …' : ''}).` : '.') : ''
+  $('apart').innerHTML = alone.length ? 'With no link to another package (tests counted): ' + alone.map(g => `<button class="tag" data-dir="${safe(g.dir)}" style="cursor:pointer;background:none">${safe(g.name)} ${g.files + g.tests}</button>`).join(' ') : ''
   const svg = $('chart').firstChild
   const light = dir => {
     svg.classList.toggle('dim', dir !== undefined)
@@ -218,10 +225,10 @@ async function open(path) {
   $('h-uses').textContent = `It uses ${f.uses.length}`
   $('h-used').textContent = `Used by ${f.usedBy.length}, tested by ${f.tests.length}`
   $('card').innerHTML = `<h2 class="path">${safe(f.path)}</h2>
-    <dl><dt>Content hash</dt><dd><code>${safe(f.hash)}</code></dd><dt>Words counted</dt><dd>${num(f.wordCount)}</dd>
+    <dl><dt>Content hash</dt><dd><code>${safe(f.hash)}</code></dd><dt>Words counted</dt><dd>${f.wordCount === null ? 'none: the words of a test are not ranked' : num(f.wordCount)}</dd>
     <dt>Outside packages</dt><dd>${f.outside.length ? f.outside.map(safe).join(', ') : 'none'}</dd></dl>
-    <h3 style="margin-top:14px">Declares ${f.symbols.length}</h3>
-    <ul id="symbols">${f.symbols.slice(0, 80).map(s => `<li><code>${safe(s.name)}</code>${s.exported ? '<span class="tag">exported</span>' : ''}${s.fn ? '<span class="tag">function</span>' : ''}<small>line ${s.line}</small></li>`).join('') || '<li class="empty">Nothing that the reader recognises.</li>'}</ul>
+    <h3 style="margin-top:14px">Declares ${f.symbols.filter(s => !s.local).length} at the top level${f.symbols.some(s => s.local) ? `, and ${f.symbols.filter(s => s.local).length} inside functions` : ''}${f.symbols.filter(s => !s.local).length > 80 ? '. The first 80:' : ''}</h3>
+    <ul id="symbols">${f.symbols.filter(s => !s.local).slice(0, 80).map(s => `<li><code>${safe(s.name)}</code>${s.exported ? '<span class="tag">exported</span>' : ''}${s.fn ? '<span class="tag">function</span>' : ''}<small>line ${s.line}</small></li>`).join('') || '<li class="empty">Nothing that the reader recognises.</li>'}</ul>
     <h3 style="margin-top:14px">Its most frequent words, as the search ranks by them</h3>
     <div id="words">${f.words.map(([word, n]) => `<span>${safe(word)} ${n}</span>`).join('') || '<span>A test file: its words are not ranked.</span>'}</div>`
 }
@@ -230,7 +237,8 @@ function find() {
   const text = $('find').value.trim().toLowerCase()
   if (!text) return picked === undefined ? $('hits').replaceChildren() : group(picked)
   const hits = map.files.filter(f => f.path.toLowerCase().includes(text)).sort((a, b) => b.usedBy - a.usedBy).slice(0, 14)
-  $('hits').innerHTML = hits.map(f => row(f, `used by ${f.usedBy} · uses ${f.uses}`)).join('') || '<li class="empty">No file has that in its path.</li>'
+  const all = map.files.filter(f => f.path.toLowerCase().includes(text)).length
+  $('hits').innerHTML = (hits.map(f => row(f, `used by ${f.usedBy} · uses ${f.uses}`)).join('') || '<li class="empty">No file has that in its path.</li>') + (all > hits.length ? `<li class="empty">${all - hits.length} more match. Type more of the path.</li>` : '')
 }
 
 document.addEventListener('click', e => { const button = e.target.closest('[data-path]'); if (button) open(button.dataset.path) })

@@ -51,6 +51,37 @@ The distinction matters for cost. Across the six runs, scoped excerpts added 3,3
 
 These results describe one read-only coding task with GPT-6.3 Astra at low effort. The variants ran in fresh CLI processes with a warm local index. Different tool outputs, provider load, or larger files can change the result. The current, larger forecast sources exceed the excerpt budget and take the fallback path.
 
+## Measured on Claude Code
+
+The numbers above are from the Codex adapter and one read-only task. On Claude Code the same idea was measured again, on a monorepo of about 2,900 source files in 65 packages, and the result is different.
+
+**The graph is right.** The TypeScript type checker judged every link of 2,737 files. It confirms 17,602 of Trace's 17,604 links. Trace has 99.6% of the compiler's module links, and an import through a package's entry file reaches the file that declares the name in 98.6% of pairs. [`--coverage`](REFERENCE.md#command-line) reports the same shares without a compiler.
+
+**Retrieval beats a simple guess, and is modest.** [`eval.ts`](eval.ts) replays finished tasks at the commit before each landed. On 67 held-out tasks a list of 16 files held a changed file in 62, against 45 for the 16 most recently changed files. The list held 27% of all changed files. One repository and two days of work: the tasks are not independent.
+
+**No saving is shown.** [`bench.ts`](bench.ts) ran eight tasks twice on Sonnet, with the hooks and without, at the same minute. The agent had to name the files that the task would change.
+
+| Eight pairs | Without Trace | With Trace |
+| --- | ---: | ---: |
+| Model turns | 141 | 144 |
+| Cost as Claude Code reports it | $3.92 | $3.89 |
+| Elapsed seconds | 458 | 434 |
+| Changed files found, mean share | 58% | 57% |
+
+The spread between pairs is about 20% in turns and 16% in cost. Eight pairs can show a change of 20%, and nothing smaller. About 40 tasks with two runs on each side are needed to see 7%.
+
+**Why the Codex result does not carry over.** The Codex task was a question, and reading was most of it: Trace put the needed lines into the prompt and 31 requests became 13. A change that is built and checked spends its requests elsewhere. In 37 builder runs with 2,033 requests on that monorepo, a run took 54 requests and 56 minutes at the median:
+
+| Share of requests | What the agent was doing |
+| ---: | --- |
+| 41% | Running checks and a browser walk-through, and looking at their output |
+| 17% | Searching |
+| 11% | Editing |
+| 7% | Reading code |
+| 24% | Landing, instructions and the rest |
+
+Ten of the 56 minutes were spent waiting for the model. The context was 54,000 tokens before any work and 218,000 at the end, and each request read all of it again: 439 of 461 million input tokens came from the cache. Searching and reading together are a quarter of the requests, so a perfect list of files could save a quarter of the tokens at most, and about 5% of the time. What costs is the number of requests times the size of the context. A tool for this harness has to keep the context small and the requests few. Naming files does neither.
+
 ## Design decisions and limits
 
 | Decision | Engineering reason | Cost or limit |

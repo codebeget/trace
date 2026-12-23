@@ -72,12 +72,12 @@ The [Claude Code adapter](claude.ts) needs no change to a prompt or an agent def
 
 Claude Code reports token use to no hook, and its transcript format is internal. The adapter checks every field that it reads and passes over a line that does not fit. A hook error prints `{}`, so Trace cannot stop a session.
 
-## Inspect local analytics
+## See the map and the measurements
 
 ```sh
 node trace/run.mjs . --dashboard
 ```
 
-Open [Trace analytics](http://127.0.0.1:8766/) and select a run. Use **Refresh** after a query. If the port is busy, use the existing server for this checkout or add `--port 8876`. Stop a server you started with Ctrl+C.
+Open [the map](http://127.0.0.1:8766/map). It shows each stage of the scan in numbers, the packages with the links between them, and any file as the index holds it. [Runs](http://127.0.0.1:8766/) lists every query. [With and without](http://127.0.0.1:8766/compare) lists each task that [`bench.ts`](bench.ts) ran both ways. If the port is busy, add `--port 8876`. Stop a server you started with Ctrl+C.
 
 The dashboard reads local records. To measure savings, [compare equivalent tasks](ENGINEERING.md#how-to-evaluate-a-change). A single run cannot tell you how long the task would have taken without Trace.

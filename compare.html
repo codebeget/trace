@@ -50,7 +50,7 @@ tfoot td{font-weight:600;border-bottom:0}
 <main>
   <section aria-labelledby="t1">
     <h1 id="t1">The same task, with and without Trace</h1>
-    <p class="lede">Each row is one task that ran twice in Claude Code at the same minute: the same words, model, tools and commit, once with Trace's hooks and once with every hook off. The agent had to name the files that the task will change. The files that the finished commit really changed grade its answer, so no person and no model judges it.</p>
+    <p class="lede">Each row is one task that ran twice in Claude Code at the same minute: the same words, model, tools and code, once with Trace's hooks and once with every hook off. The code is the repository as it stood before the task's commit. The agent had to name the files that the task will change. Its answer is graded against the source files that the commit then changed, tests and new files left out, so no person and no model judges it.</p>
     <dl id="tiles"></dl>
     <div class="scroll"><table id="pairs"></table></div>
     <p class="note" id="verdict"></p>
@@ -77,40 +77,54 @@ function change(without, withTrace, lessIsBetter = true) {
   return `<small class="${better ? 'good' : 'bad'}">${percent > 0 ? '+' : '−'}${num(Math.abs(percent))}%</small>`
 }
 const cell = (without, withTrace, show, lessIsBetter) => `<td>${show(without)} → <b>${show(withTrace)}</b>${change(without, withTrace, lessIsBetter)}</td>`
+// A share is compared in points: from 40% to 50% is 10 points, and from 0% there is no percentage.
+function points(without, withTrace) {
+  if (!Number.isFinite(without) || !Number.isFinite(withTrace)) return ''
+  const diff = withTrace - without
+  return Math.abs(diff) < 0.5 ? '<small>no change</small>' : `<small class="${diff > 0 ? 'good' : 'bad'}">${diff > 0 ? '+' : '−'}${num(Math.abs(diff))} points</small>`
+}
+// A run that made no request did not run: a time limit, or an error before the first answer.
+const failed = r => !r.without.requests || !r.with.requests
 
-function pairs(rows) {
-  if (!rows.length) {
+function pairs(every) {
+  const rows = every.filter(r => !failed(r)), lost = every.length - rows.length
+  if (!every.length) {
     $('tiles').innerHTML = ''
     $('pairs').innerHTML = '<caption class="empty">No task has run both ways in this folder yet. <code>node bench.ts</code> runs pairs and costs model usage.</caption>'
     return
   }
   const graded = rows.filter(r => Number.isFinite(r.without.score) && Number.isFinite(r.with.score))
   const tile = (name, value, note) => `<div><dt>${name}</dt><dd>${value}</dd><p>${note}</p></div>`
-  const total = (pick, show, lessIsBetter) => { const a = sum(rows, r => pick(r.without)), b = sum(rows, r => pick(r.with)); return `${show(a)} → ${show(b)} ${change(a, b, lessIsBetter)}` }
+  const total = (pick, show, lessIsBetter, of = rows) => { const a = sum(of, r => pick(r.without)), b = sum(of, r => pick(r.with)); return of.length ? `${show(a)} → ${show(b)} ${change(a, b, lessIsBetter)}` : '—' }
+  // A total needs both sides of every pair in it.
+  const priced = rows.filter(r => Number.isFinite(r.without.cost) && Number.isFinite(r.with.cost))
   const timeA = median(rows.map(r => r.without.ms)) / 1000, timeB = median(rows.map(r => r.with.ms)) / 1000
   const found = side => graded.length ? 100 * sum(graded, r => r[side].score) / graded.length : NaN
   $('tiles').innerHTML = [
-    tile('Tasks run both ways', rows.length, rows.length < 20 ? 'Too few to settle a small difference' : 'on ' + new Set(rows.map(r => r.model)).size + ' model'),
+    tile('Tasks run both ways', rows.length, (lost ? `${lost} more had a run that failed and are left out. ` : '') + (rows.length < 20 ? 'Too few to settle a small difference' : '')),
     tile('Median time', `${num(timeA)} s → ${num(timeB)} s`, change(timeA, timeB) || 'no change'),
-    tile('Model requests', total(run => run.requests, num), 'all tasks together'),
-    tile('Cost', total(run => run.cost, value => '$' + num(value, 2)), 'as Claude Code reports it'),
-    tile('Changed files found', `${num(found('without'))}% → ${num(found('with'))}%`, change(found('without'), found('with'), false) || 'no change'),
+    tile('Model turns', total(run => run.requests, num), 'all tasks together, as Claude Code counts them'),
+    tile('Cost', total(run => run.cost, value => '$' + num(value, 2), true, priced), `as Claude Code reports it${priced.length < rows.length ? `, for the ${priced.length} pairs that have it` : ''}`),
+    tile('Changed files found', `${num(found('without'))}% → ${num(found('with'))}%`, (points(found('without'), found('with')) || 'not graded') + ' · the mean of each task\'s share'),
   ].join('')
-  const row = r => `<tr><td>${safe(r.task)}<small>${safe(r.model)} · ${new Date(r.at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})} · commit ${safe(r.snapshot.slice(0, 8))}</small></td>
-    ${cell(100 * r.without.score, 100 * r.with.score, value => num(value) + '%', false)}
+  const when = r => `<small>${safe(r.model)} · ${new Date(r.at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})} · before commit ${safe(r.snapshot.slice(0, 8))}</small>`
+  const broken = r => `<tr><td>${safe(r.task)}${when(r)}</td><td colspan="6" style="text-align:left">A run failed, so this pair is in no total: ${!r.without.requests ? 'without Trace' : 'with Trace'} made no request.</td></tr>`
+  const row = r => failed(r) ? broken(r) : `<tr><td>${safe(r.task)}${when(r)}</td>
+    <td>${num(100 * r.without.score)}% → <b>${num(100 * r.with.score)}%</b>${points(100 * r.without.score, 100 * r.with.score)}</td>
     ${cell(r.without.requests, r.with.requests, num)}
     ${cell(r.without.ms / 1000, r.with.ms / 1000, value => num(value) + ' s')}
     ${cell(tokens(r.without), tokens(r.with), num)}
     ${cell(r.without.input - r.without.cached, r.with.input - r.with.cached, num)}
     ${cell(r.without.cost, r.with.cost, value => Number.isFinite(value) ? '$' + num(value, 2) : '—')}</tr>`
-  $('pairs').innerHTML = `<thead><tr><th>Task</th><th>Changed files found</th><th>Requests</th><th>Time</th><th>All tokens</th><th>Input not from cache</th><th>Cost</th></tr></thead>
-    <tbody>${rows.map(row).join('')}</tbody>`
+  $('pairs').innerHTML = `<thead><tr><th>Task</th><th>Changed files found</th><th>Model turns</th><th>Time</th><th>All tokens</th><th>Input not from cache</th><th>Cost</th></tr></thead>
+    <tbody>${every.map(row).join('')}</tbody>`
   const wins = (pick, lessIsBetter = true) => rows.filter(r => lessIsBetter ? pick(r.with) < pick(r.without) : pick(r.with) > pick(r.without)).length
-  $('verdict').textContent = `Out of ${rows.length}: with Trace the task took fewer requests in ${wins(run => run.requests)}, less time in ${wins(run => run.ms)}, cost less in ${wins(run => run.cost)}, and found more of the changed files in ${wins(run => run.score, false)}. `
+  $('verdict').textContent = `Out of ${rows.length}: with Trace the task took fewer turns in ${wins(run => run.requests)}, less time in ${wins(run => run.ms)}, cost less in ${wins(run => run.cost)}, and found more of the changed files in ${wins(run => run.score, false)}. `
     + `Each side of a pair is one run, and two runs of the same task differ by themselves. Read the totals, and read them as a first measurement until there are many more pairs.`
 }
 
 function real(runs) {
+  // The runs of a benchmark are in the table above, and not here.
   const served = runs.filter(r => r.source === 'claude' && r.mode === 'prompt')
   if (!served.length) { $('real').innerHTML = '<caption class="empty">No prompt or helper has gone through the Claude Code hooks in this folder yet.</caption>'; return }
   const row = r => `<tr><td>#${r.id} · ${new Date(r.at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}</td>
