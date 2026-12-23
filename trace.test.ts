@@ -318,19 +318,25 @@ test("Claude Code: a subagent gets its hint in the checkout that its task names,
   }));
   const task = "CHECKOUT: " + repo + ", already claimed.\nreconcile ledger PRIVATE_PROMPT";
   const call = {hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: task, subagent_type: "general-purpose", run_in_background: true}};
-  const {updatedInput} = hook(call).hookSpecificOutput;
-  assert.ok(updatedInput.prompt.startsWith(task + "\n\n<trace-context>\n"));
-  assert.match(updatedInput.prompt, /ledger\.ts/);
-  assert.equal(updatedInput.run_in_background, true);
-  // A hook that runs twice adds one hint, and a subagent that reads no code gets none.
-  assert.equal(hook({...call, tool_input: updatedInput}).hookSpecificOutput.updatedInput.prompt, updatedInput.prompt);
+  const start = (type: string) => hook({hook_event_name: "SubagentStart", agent_id: "a1", agent_type: type});
+  // The task is never rewritten: a changed call is reviewed a second time. The hint waits for the subagent's start.
+  assert.deepEqual(hook(call), {});
+  assert.deepEqual(start("Explore"), {});
+  assert.match(start("general-purpose").hookSpecificOutput.additionalContext, /ledger\.ts/);
+  assert.deepEqual(start("general-purpose"), {});
+  // A call that was refused and made again leaves one hint, and a subagent that reads no code gets none.
+  hook(call);
+  hook(call);
+  assert.ok(start("general-purpose").hookSpecificOutput);
+  assert.deepEqual(start("general-purpose"), {});
   assert.deepEqual(hook({...call, tool_input: {...call.tool_input, subagent_type: "web-fetch"}}), {});
+  assert.deepEqual(start("web-fetch"), {});
 
   put("ledger.ts", "export function reconcileLedger(){return 5}");
   const usage = (output: number) => ({input_tokens: 5, cache_creation_input_tokens: 15, cache_read_input_tokens: 60, output_tokens: output});
   const transcript = join(base, "agent.jsonl");
   writeFileSync(transcript, [
-    {type: "user", message: {role: "user", content: updatedInput.prompt}},
+    {type: "user", message: {role: "user", content: task}},
     {type: "assistant", requestId: "req-1", message: {usage: usage(1)}},
     {type: "assistant", requestId: "req-1", message: {usage: usage(7)}},
     "not json",
@@ -394,10 +400,11 @@ test("a file that the request names leads, with what it uses and what tests it, 
   assert.deepEqual(direct.files.slice(0,2).map(f => [f.path, f.why]), [["src/readings/folderLine.ts","named in the request"], ["src/readings/store.ts","named in the request"]]);
   assert.equal(direct.tests[0]?.path, "src/readings/folderLine.test.ts");
   const brief = "GOAL: keep the branch green.\n\nTASK: a reading is listed twice. Repair it.\nIt began with " + repo + "/src/readings/store.ts.\n\nLAND IT: run lint and the investor story, then push.\nREPORT: 100 words.";
-  const hook = JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {
-    cwd: repo, encoding: "utf8", input: JSON.stringify({hook_event_name: "PreToolUse", tool_name: "Agent", session_id: "s", cwd: repo, tool_input: {prompt: brief}}),
+  const hook = (event: object) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {
+    cwd: repo, encoding: "utf8", input: JSON.stringify({session_id: "s", cwd: repo, ...event}),
   }));
-  const hint = hook.hookSpecificOutput.updatedInput.prompt.split("<trace-context>")[1];
+  hook({hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: brief}});
+  const hint = hook({hook_event_name: "SubagentStart", agent_type: ""}).hookSpecificOutput.additionalContext;
   assert.match(hint, /src\/readings\/store\.ts/);
   assert.doesNotMatch(hint, /investor-story/);
 });

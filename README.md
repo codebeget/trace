@@ -66,7 +66,8 @@ The [Claude Code adapter](claude.ts) needs no change to a prompt or an agent def
 | Event | What Trace does |
 | --- | --- |
 | `UserPromptSubmit` | Returns the hint as `additionalContext`. |
-| `PreToolUse` on `Agent` | Appends the hint to the subagent's task inside `<trace-context>`. No other hook can read that task. The hint is for the first Git root that the task names, so an orchestrator in one folder can start helpers in other checkouts. |
+| `PreToolUse` on `Agent` | Finds the hint for the subagent's task. No other hook can read that task. The hint is for the first Git root that the task names, so an orchestrator in one folder can start helpers in other checkouts. The task itself is not changed: a rewritten call is reviewed twice under auto mode. |
+| `SubagentStart` | Gives the subagent the hint that was just found, as `additionalContext`. |
 | `SubagentStop`, `Stop`, `Interrupt` | Reads token use from the transcript, one count per model request, and compares the files with those at the start of the turn. |
 
 Claude Code reports token use to no hook, and its transcript format is internal. The adapter checks every field that it reads and passes over a line that does not fit. A hook error prints `{}`, so Trace cannot stop a session.

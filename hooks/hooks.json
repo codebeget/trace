@@ -3,6 +3,7 @@
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 10}]}],
     "PreToolUse": [{"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 10}]}],
+    "SubagentStart": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 5}]}],
     "SubagentStop": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 20}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 20}]}],
     "Interrupt": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/run.mjs\" --hook claude", "timeout": 5}]}]
