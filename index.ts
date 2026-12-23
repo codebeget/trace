@@ -398,18 +398,19 @@ export function trace(repo: string, q: Query, origin: Origin = {source: "library
     const selected = matches.slice(0, limit);
     const priority = q.prompt && selected[0] ? confidence(dir, selected[0].path) : undefined;
     const links = neighbours(graph, q.changes ? matches : q.prompt ? selected.slice(0, 3) : selected, limit, selected, priority, focus?.callers);
-    let context = "";
+    let context = "", hints: string[] = [];
     if (q.prompt) {
-      const hints = coverage ?? shortlist(selected, links.related, links.tests, focus);
-      context = hints.context;
-      metrics.hints = hints.suggested.length;
+      const found = coverage ?? shortlist(selected, links.related, links.tests, focus);
+      context = found.context;
+      hints = found.suggested;
+      metrics.hints = found.suggested.length;
       metrics.contextBytes = Buffer.byteLength(context);
       metrics.baselineBytes = Buffer.byteLength(files.map(f => f.path).join("\n"));
-      if ("turn" in origin) turn = {key: key(origin.turn), files, suggested: hints.suggested, linked: hints.linked};
+      if ("turn" in origin) turn = {key: key(origin.turn), files, suggested: found.suggested, linked: found.linked};
     }
     metrics.matches = q.map ? graph.length : matches.length;
     metrics.ok = true;
-    return {hash, revision, files: q.map ? graph : selected, ...links, context, metrics};
+    return {hash, revision, files: q.map ? graph : selected, ...links, context, hints, metrics};
   } finally {
     metrics.ms = elapsed(start);
     try { metrics.id = record(dir, metrics, turn); } catch { metrics.recorded = false; }
