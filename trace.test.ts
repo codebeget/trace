@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -363,4 +363,22 @@ test("Claude Code: a prompt gets context, its turn counts only its own requests,
   for (const broken of ["", "{", event("Stop", {transcript_path: join(base, "missing.jsonl")}), event("PreToolUse", {tool_name: "Agent"}), JSON.stringify({hook_event_name: "Stop"})]) {
     assert.deepEqual(hook(broken), {});
   }
+});
+
+test("a file that looks unchanged is not opened again, and one that changed in any way is", async () => {
+  const {repo,put} = setup();
+  put("a.ts", 'export const alpha = "x"');
+  put("big.ts", "x".repeat(2 * 1024 * 1024 + 1));
+  const past = new Date(Date.now() - 60_000);
+  for (const name of ["a.ts","big.ts"]) utimesSync(join(repo,name), past, past);
+  const first = trace(repo, {map:true});
+  assert.deepEqual([first.metrics.total, first.metrics.skipped], [1, 1]);
+  chmodSync(join(repo,"a.ts"), 0o000);
+  chmodSync(join(repo,"big.ts"), 0o000);
+  const again = trace(repo, {map:true});
+  assert.deepEqual([again.hash, again.metrics.reused, again.metrics.skipped], [first.hash, 1, 1]);
+  chmodSync(join(repo,"a.ts"), 0o644);
+  put("a.ts", 'export const alpha = "y"');
+  utimesSync(join(repo,"a.ts"), past, new Date(past.getTime() + 1));
+  assert.notEqual(trace(repo, {map:true}).hash, first.hash);
 });

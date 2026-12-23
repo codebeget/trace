@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { join, posix } from "node:path";
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { past, type PastChange } from "./history.ts";
 import { predict } from "./predict.ts";
 import { countWords } from "./text.ts";
 import { analyze, connect, directTests, eligible, manifest, maskLiterals, testFile, type Entry, type Graph, type Packages } from "./graph.ts";
-import { digest, directory, readIndex, saveIndex } from "./store.ts";
+import { digest, directory, readIndex, saveIndex, type Seen } from "./store.ts";
 import { attempt, confidence, finish, pair, record, runs, type Metrics, type Turn } from "./metrics.ts";
 
 export { directTests };
@@ -46,6 +46,15 @@ function read(root: string, name: string) {
   } catch (e) {
     if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
   }
+}
+
+// Size, change time and inode, as Git's own index compares them. A file changed within the last two seconds is read again,
+// because an edit in the same tick of the clock would look unchanged.
+function stamp(root: string, name: string, started: number) {
+  try {
+    const stat = lstatSync(join(root, name), {bigint: true});
+    if (stat.isFile() && stat.mtimeNs < BigInt(started - 2000) * 1_000_000n) return {size: stat.size, mtime: stat.mtimeNs, ino: stat.ino};
+  } catch { /* The reader decides what a missing file means. */ }
 }
 
 function candidates(root: string) {
@@ -90,18 +99,27 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics) {
   const {names, manifests, ignored} = candidates(root);
   const {packages, keys} = workspace(root, manifests);
   const files: Entry[] = [], entries = new Map<string, Entry["facts"]>();
+  // Reading and hashing every file was a third of a warm scan. A file that looks as it did is not opened.
+  const started = Date.now(), before = cached.seen ?? new Map<string, Seen>(), seen = new Map<string, Seen>();
+  let restamped = 0;
   for (const path of names) {
-    const file = read(root, path);
-    if (!file) { metrics.skipped++; continue; }
-    const {bytes, hash} = file;
-    metrics.bytes += bytes.length;
+    const now = stamp(root, path, started), known = before.get(path);
+    const same = now && known && known.size === now.size && known.mtime === now.mtime && known.ino === now.ino
+      && (!known.hash || cached.entries.has(path + "\0" + known.hash));
+    const file = same ? undefined : read(root, path);
+    const hash = same ? known.hash : file?.hash ?? "";
+    if (same) seen.set(path, known);
+    else if (now) { seen.set(path, {...now, hash}); restamped++; }
+    if (!hash) { metrics.skipped++; continue; }
+    metrics.bytes += file ? file.bytes.length : Number(now!.size);
     const key = path + "\0" + hash;
     const prior = cached.entries.get(key);
     if (prior) metrics.reused++; else metrics.indexed++;
-    const facts = prior ?? analyze(path, bytes.toString());
+    const facts = prior ?? analyze(path, file!.bytes.toString());
     entries.set(key, facts);
     files.push({path, hash, facts});
   }
+  cached.seen = seen;
   metrics.total = files.length;
   const hash = digest([...entries.keys(), ...keys].join("\0"));
   metrics.snapshot = hash.slice(0, 16);
@@ -119,7 +137,8 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics) {
       return changed.length ? [{message: c.message, changed}] : [];
     }) : [];
   }
-  if (metrics.indexed || stale || historyChanged) saveIndex(dir, {...cached, entries});
+  // A few files that were touched and not changed are cheaper to read again than the index is to write.
+  if (metrics.indexed || stale || historyChanged || restamped > 32 || seen.size < before.size - 32) saveIndex(dir, {...cached, entries});
   const changes = new Set<string>(), deleted: string[] = [];
   if (mode === "changes") {
     const untracked = revision ? list(root, "ls-files", "-z", "--others", "--exclude-standard") : names;

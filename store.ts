@@ -18,7 +18,9 @@ export function directory(root: string) {
   return dir;
 }
 
-type Index = { entries: Map<string, Facts>; revision?: string; history?: readonly PastChange[] };
+// What a file looked like when its bytes were last read. An empty hash marks a file that the reader passes over.
+export type Seen = {size: bigint; mtime: bigint; ino: bigint; hash: string};
+type Index = { entries: Map<string, Facts>; seen?: Map<string, Seen>; revision?: string; history?: readonly PastChange[] };
 const CACHE = "index-v9.bin";
 
 export function readIndex(dir: string): Index {
