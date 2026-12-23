@@ -33,6 +33,17 @@ function workTree(task: string, cwd: string) {
   return cwd;
 }
 
+// A brief for a helper holds the task and much procedure: how to check, how to land, what to report. The words of the
+// procedure name scripts in every repository. Where the brief labels its task, only that part is ranked.
+function taskOf(brief: string) {
+  const start = /^[ \t>*#-]*(?:TASK|Task|GOAL|Goal)\b[^\n:]{0,20}:/m.exec(brief);
+  if (!start) return brief;
+  const rest = brief.slice(start.index);
+  const labels = [...rest.matchAll(/^[ \t>*#-]*([A-Z][A-Za-z ,']{1,28}):/gm)].filter(m => !/^(?:TASK|Task|GOAL|Goal)\b/.test(m[1]!));
+  const part = rest.slice(0, labels[0]?.index ?? rest.length).trim();
+  return part.length > 40 ? part : brief;
+}
+
 const withoutHint = (task: string) => {
   const at = task.lastIndexOf("\n\n" + OPEN);
   return at < 0 ? task : task.slice(0, at);
@@ -92,7 +103,7 @@ function run(event: Event) {
     const {prompt, subagent_type: type} = event.tool_input ?? {};
     if (typeof prompt !== "string" || !prompt.trim() || (typeof type === "string" && NO_CODE.test(type))) return;
     const task = withoutHint(prompt);
-    const {context} = trace(workTree(task, cwd), {prompt: task.slice(0, 8192), limit: 6}, {source: "claude", turn: agentTurn(session, task)});
+    const {context} = trace(workTree(task, cwd), {prompt: taskOf(task).slice(0, 8192), mentions: task.slice(0, 16384), limit: 6}, {source: "claude", turn: agentTurn(session, task)});
     if (context) return {hookSpecificOutput: {hookEventName: name, updatedInput: {...event.tool_input, prompt: task + "\n\n" + OPEN + "\n" + context + "\n" + CLOSE}}};
   }
 

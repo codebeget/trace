@@ -382,3 +382,22 @@ test("a file that looks unchanged is not opened again, and one that changed in a
   utimesSync(join(repo,"a.ts"), past, new Date(past.getTime() + 1));
   assert.notEqual(trace(repo, {map:true}).hash, first.hash);
 });
+
+test("a file that the request names leads, with what it uses and what tests it, and the procedure of a brief ranks nothing", () => {
+  const {repo,put} = setup();
+  put("src/readings/folderLine.ts", "import './store'; export const line = 1;");
+  put("src/readings/store.ts", "export const store = 1;");
+  put("src/readings/folderLine.test.ts", "import './folderLine';");
+  put("src/other/index.ts", "export const other = 1;");
+  put("scripts/investor-story.mjs", "// investor story checks lint push");
+  const direct = trace(repo, {prompt: "why does folderLine.ts list a reading twice? See also readings/store.ts and index.ts"});
+  assert.deepEqual(direct.files.slice(0,2).map(f => [f.path, f.why]), [["src/readings/folderLine.ts","named in the request"], ["src/readings/store.ts","named in the request"]]);
+  assert.equal(direct.tests[0]?.path, "src/readings/folderLine.test.ts");
+  const brief = "GOAL: keep the branch green.\n\nTASK: a reading is listed twice. Repair it.\nIt began with " + repo + "/src/readings/store.ts.\n\nLAND IT: run lint and the investor story, then push.\nREPORT: 100 words.";
+  const hook = JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {
+    cwd: repo, encoding: "utf8", input: JSON.stringify({hook_event_name: "PreToolUse", tool_name: "Agent", session_id: "s", cwd: repo, tool_input: {prompt: brief}}),
+  }));
+  const hint = hook.hookSpecificOutput.updatedInput.prompt.split("<trace-context>")[1];
+  assert.match(hint, /src\/readings\/store\.ts/);
+  assert.doesNotMatch(hint, /investor-story/);
+});

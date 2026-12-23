@@ -11,6 +11,8 @@ import { attempt, confidence, finish, pair, record, runs, type Metrics, type Tur
 export { directTests };
 export interface Query {
   prompt?: string;
+  /** More of the request, read only for the files that it names. An orchestrator's brief holds a task and much procedure. */
+  mentions?: string;
   file?: string;
   symbol?: string;
   changes?: boolean;
@@ -257,6 +259,21 @@ function locate(root: string, prompt: string, graph: Graph, entries: Entry[]) {
   return {matches, definitions, callers, shared, evidence, linkedInputs:seed.names.length > 1 && callers.size > 0};
 }
 
+// A file that the request names is the strongest evidence there is. A full path, the end of one, or a file name that
+// only one file has. Its score stands above any that the ranker can give.
+function named(root: string, text: string, entries: Entry[]): Hit[] {
+  const byName = new Map<string, string[]>();
+  for (const {path} of entries) byName.set(posix.basename(path), [...byName.get(posix.basename(path)) ?? [], path]);
+  const present = new Set(entries.map(e => e.path)), found = new Set<string>();
+  for (const [token] of text.matchAll(/[\w@~.\/-]*[\w-]\.[a-zA-Z]{1,5}\b/g)) {
+    const path = posix.normalize(token.startsWith(root + "/") ? token.slice(root.length + 1) : token);
+    const ends = path.includes("/") ? entries.filter(e => e.path.endsWith("/" + path)).map(e => e.path) : byName.get(path) ?? [];
+    if (present.has(path)) found.add(path);
+    else if (ends.length === 1) found.add(ends[0]!);
+  }
+  return [...found].slice(0, 4).map(path => ({path, score: 3, why: "named in the request"}));
+}
+
 function find(q: Query, graph: Graph, entries: Entry[], history: readonly PastChange[], changed: string[]): Hit[] {
   if (q.changes) {
     const present = new Set(entries.map(e => e.path));
@@ -443,8 +460,10 @@ export function trace(repo: string, q: Query, origin: Origin = {source: "library
     const coverage = q.prompt && /\b(?:audit|repository|codebase|whole repo)\b/i.test(q.prompt)
       && /\b(?:direct tests?|untested (?:files|modules)|test coverage)\b/i.test(q.prompt) ? audit(graph) : undefined;
     const focus = q.prompt && !coverage ? locate(root, q.prompt, graph, files) : undefined;
-    const matches: Hit[] = q.map ? [] : coverage?.suggested.map(path=>({path,why:"no direct test import"}))
+    const ranked: Hit[] = q.map ? [] : coverage?.suggested.map(path=>({path,why:"no direct test import"}))
       ?? focus?.matches ?? find(q, graph, files, history, changed);
+    const stated = q.prompt && !coverage ? named(root, q.prompt + "\n" + (q.mentions ?? ""), files) : [];
+    const matches = stated.length ? [...stated, ...ranked.filter(hit => !stated.some(s => s.path === hit.path))] : ranked;
     const selected = matches.slice(0, limit);
     const priority = q.prompt && selected[0] ? confidence(dir, selected[0].path) : undefined;
     const links = neighbours(graph, q.changes ? matches : q.prompt ? selected.slice(0, 3) : selected, limit, selected, priority, focus?.callers);
