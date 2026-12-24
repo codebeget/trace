@@ -149,6 +149,8 @@ node trace/run.mjs --collect there.sqlite        # here
 
 `/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A searched name that looks like a key is left out. The title of a helper is read from its transcript folder when the page asks and is not stored.
 
+`/territory` draws one hexagon for each source file and colors it by how much agents read it, or by how often and how lately it changed. The amount of reading is an estimate: the output of a call that names several files is split evenly among them. On one repository of 2,000 files, the 5% that changed most and latest took about 35% of the later changes. Adding the heat of neighboring files did not forecast better, so a cell shows only its own file. The hexagons are a way to draw. The list beside the map holds the answer.
+
 On 23 December 2026 the totals of 4,649 transcripts were compared with a separate count in Python. Requests (129,366), input tokens, output tokens and tool calls (160,484) were equal.
 
 ### Whole-task comparisons

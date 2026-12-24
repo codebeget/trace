@@ -5,8 +5,9 @@ import { atlas, fileEntry, top } from "./index.ts";
 import { comparisons, runs } from "./metrics.ts";
 import { sessions, titles, trail } from "./sessions.ts";
 import { directory } from "./store.ts";
+import { cells, ground } from "./territory.ts";
 
-const PAGES: Record<string, string> = {"/": "dashboard.html", "/map": "map.html", "/compare": "compare.html", "/sessions": "sessions.html"};
+const PAGES: Record<string, string> = {"/": "dashboard.html", "/map": "map.html", "/compare": "compare.html", "/sessions": "sessions.html", "/territory": "territory.html"};
 
 export function serve(repo: string, port = 8766) {
   const root = top(repo), dir = directory(root);
@@ -36,6 +37,12 @@ export function serve(repo: string, port = 8766) {
       }
       if (url.pathname === "/api/trail") return json(trail(url.searchParams.get("run") ?? ""));
       if (url.pathname === "/api/map") return json(map());
+      if (url.pathname === "/api/territory") {
+        const {name, groups, files} = map(), days = Number(url.searchParams.get("days") ?? 7);
+        if (!(days > 0 && days <= 3650)) return res.writeHead(400).end();
+        const rows = new Map(ground(root, files.map(f => f.path), Date.now() - days * 86400e3).map(row => [row.path, row]));
+        return json({name, cells: cells(dir, files), groups: groups.map(({name, dir}) => ({name, dir})), files: files.map(f => ({...rows.get(f.path), group: f.group, test: f.test, usedBy: f.usedBy}))});
+      }
       if (url.pathname === "/api/file") {
         const entry = fileEntry(root, url.searchParams.get("path") ?? "");
         return entry ? json(entry) : res.writeHead(404).end();

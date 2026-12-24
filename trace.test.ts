@@ -9,6 +9,7 @@ import { uses } from "./uses.ts";
 import { trace, stats, endTurn, recordComparison, recordUsage } from "./index.ts";
 import { directory } from "./store.ts";
 import { comparisons, recordBenchmark } from "./metrics.ts";
+import { settle } from "./territory.ts";
 import { collect, merge, sessions, trail, transcripts } from "./sessions.ts";
 
 const base = mkdtempSync(join(tmpdir(), "trace-test-"));
@@ -593,4 +594,16 @@ test("sessions: the database of another computer is added once, and a damaged co
   assert.throws(() => merge(torn));
   assert.throws(() => merge(join(base, "absent.sqlite")));
   assert.deepEqual(sessions({limit: 9999}).total, after.total);
+});
+
+test("the territory: a file that comes or goes moves no other file, and stands in its own package", () => {
+  const files = ["a", "b", "c"].flatMap(group => Array.from({length: 40}, (_, n) => ({path: `${group}/f${String(n).padStart(2, "0")}.ts`, group})));
+  const first = settle(files, []), rest = files.filter(f => f.path !== "b/f10.ts");
+  const next = settle([...rest, {path: "b/f20x.ts", group: "b"}], first), at = next.indexOf("b/f20x.ts");
+  assert.deepEqual(rest.filter(f => next.indexOf(f.path) !== first.indexOf(f.path)), []);
+  assert.ok(at > next.indexOf("b/f00.ts") && at < next.indexOf("c/f00.ts"));
+  assert.deepEqual([...next].filter(Boolean).sort(), [...rest.map(f => f.path), "b/f20x.ts"].sort());
+  const grown = settle([...files, ...Array.from({length: 30}, (_, n) => ({path: `ab/g${n}.ts`, group: "ab"}))], first);
+  assert.deepEqual(files.filter(f => grown.indexOf(f.path) !== first.indexOf(f.path)), [], "a new package moves nobody");
+  assert.equal(new Set(grown.filter(Boolean)).size, 150);
 });
