@@ -12,7 +12,8 @@
 //   trails    the paths that a call named, the names that it searched for and the skill that it ran, in order
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { directory } from "./store.ts";
 
@@ -165,18 +166,46 @@ export function collect(paths: readonly string[]) {
   return requests;
 }
 
+// Adds the runs that Trace recorded on another computer, from a copy of its database. Every row has an id, so a later copy
+// adds only what is new. How far a transcript was read stays there: its files are not here.
+export function merge(path: string) {
+  const db = open();
+  try {
+    // Opened by its URL so that a wrong path is an error and not a new, empty database.
+    db.prepare("ATTACH ? AS other").run(pathToFileURL(resolve(path)).href + "?mode=ro");
+    const {quick_check: state} = db.prepare("PRAGMA other.quick_check").get() as {quick_check: string};
+    if (state !== "ok") throw Error("This copy is damaged: " + state);
+    const count = (table: string) => (db.prepare(`SELECT count(*) n FROM ${table}`).get() as {n: number}).n;
+    // A database that is in use keeps its newest rows in a second file. A plain copy without that file can look empty.
+    if (!count("other.runs")) throw Error("This copy holds no run. Copy the database with .backup");
+    const known = count("main.runs");
+    db.exec(`BEGIN IMMEDIATE;
+      INSERT INTO runs(id,session,kind,project,effort,version,started,ended) SELECT id,session,kind,project,effort,version,started,ended FROM other.runs WHERE true ON CONFLICT(id) DO UPDATE SET started=min(started,excluded.started), ended=max(ended,excluded.ended);
+      INSERT INTO requests(id,run,prompt,at,model,fresh,written,cached,output) SELECT id,run,prompt,at,model,fresh,written,cached,output FROM other.requests WHERE true ON CONFLICT(id) DO UPDATE SET output=max(output,excluded.output);
+      INSERT INTO calls(id,run,request,tool,phase,at,ms,chars,failed) SELECT id,run,request,tool,phase,at,ms,chars,failed FROM other.calls WHERE true ON CONFLICT(id) DO UPDATE SET ms=coalesce(ms,excluded.ms), chars=coalesce(chars,excluded.chars), failed=coalesce(failed,excluded.failed);
+      INSERT OR IGNORE INTO trails(call,n,kind,value) SELECT call,n,kind,value FROM other.trails;
+      COMMIT`);
+    return {runs: count("other.runs"), added: count("main.runs") - known};
+  } catch (e) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw e;
+  } finally { db.close(); }
+}
+
 type Total = {requests: number; calls: number; input: number; cached: number; written: number; output: number};
 export type SessionRun = Total & {id: string; session: string; kind: string; project: string; effort: string | null; model: string;
   started: number; ended: number; first: number; last: number};
-// One day of helpers that did real work. `checked` ran the step before their first edit that asks for the earliest check.
-export type Day = {day: string; helpers: number; requests: number; input: number; first: number; last: number; edited: number; checked: number};
+// One day of runs that did real work. `checked` ran the step before their first edit that asks for the earliest check.
+export type Day = {day: string; runs: number; requests: number; input: number; first: number; last: number; edited: number; checked: number};
 export type Phase = {phase: string; calls: number; ms: number; chars: number; failed: number; requests: number; input: number};
 
 // `since` is a time in milliseconds. A request belongs to the phase of its first call: its context was read to make it.
-export function sessions({since = 0, limit = 500, kind = ""} = {}) {
+// `under` is a folder: a copy from another computer is told apart by where its projects are.
+export function sessions({since = 0, limit = 500, kind = "", under = ""} = {}) {
   const db = open();
   try {
-    const where = "r.ended>=? AND (?='' OR r.kind=?)", asked = [since, kind, kind] as const;
+    const where = "r.ended>=? AND (?='' OR r.kind=?) AND substr(r.project||'/',1,length(?))=?", folder = under && under.replace(/\/*$/, "/");
+    const asked = [since, kind, kind, folder, folder] as const;
     const runs = db.prepare(`SELECT r.id,r.session,r.kind,r.project,r.effort,r.started,r.ended,q.*,
         (SELECT count(*) FROM calls c WHERE c.run=r.id) calls,
         (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at LIMIT 1) first,
@@ -198,12 +227,14 @@ export function sessions({since = 0, limit = 500, kind = ""} = {}) {
         (SELECT min(c.at) FROM calls c JOIN trails t ON t.call=c.id WHERE c.run=r.id AND t.kind='skill' AND t.value LIKE '%shift-left') step,
         (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at LIMIT 1) first,
         (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at DESC LIMIT 1) last
-      FROM runs r JOIN requests q ON q.run=r.id WHERE r.kind='helper' AND r.ended>=? GROUP BY r.id HAVING count(*)>=15`)
-      .all(since) as {day: string; requests: number; input: number; edit: number | null; step: number | null; first: number; last: number}[];
-    const days: Day[] = [...Map.groupBy(worked, w => w.day)].sort(([a], [b]) => a < b ? 1 : -1).map(([day, list]) => ({day, helpers: list.length,
+      FROM runs r JOIN requests q ON q.run=r.id WHERE ${where} GROUP BY r.id HAVING count(*)>=15`)
+      .all(...asked) as {day: string; requests: number; input: number; edit: number | null; step: number | null; first: number; last: number}[];
+    const days: Day[] = [...Map.groupBy(worked, w => w.day)].sort(([a], [b]) => a < b ? 1 : -1).map(([day, list]) => ({day, runs: list.length,
       requests: middle(list.map(w => w.requests)), input: middle(list.map(w => w.input)), first: middle(list.map(w => w.first)), last: middle(list.map(w => w.last)),
       edited: list.filter(w => w.edit !== null).length, checked: list.filter(w => w.edit !== null && w.step !== null && w.step <= w.edit).length}));
-    return {runs, total, phases, days};
+    const homes = [...new Set((db.prepare("SELECT DISTINCT project FROM runs").all() as {project: string}[])
+      .map(r => r.project.split("/").slice(0, 3).join("/")).filter(home => home.startsWith("/")))].sort();
+    return {runs, total, phases, days, homes};
   } finally { db.close(); }
 }
 

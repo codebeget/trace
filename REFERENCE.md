@@ -140,7 +140,14 @@ Trace also records every run of every agent, whichever folder it worked in. `Sub
 node trace/run.mjs --collect ~/.claude/projects/<project>
 ```
 
-`/sessions` then shows what the context was read for, helpers day by day, and each run with the files that it opened and the names that it searched for. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A searched name that looks like a key is left out. The title of a helper is read from its transcript folder when the page asks and is not stored.
+To add the runs of another computer, copy its database whole and collect the copy. A later copy adds only what is new.
+
+```sh
+sqlite3 sessions.sqlite ".backup there.sqlite"   # there
+node trace/run.mjs --collect there.sqlite        # here
+```
+
+`/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A searched name that looks like a key is left out. The title of a helper is read from its transcript folder when the page asks and is not stored.
 
 On 23 December 2026 the totals of 4,649 transcripts were compared with a separate count in Python. Requests (129,366), input tokens, output tokens and tool calls (160,484) were equal.
 

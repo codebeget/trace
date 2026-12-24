@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +9,7 @@ import { uses } from "./uses.ts";
 import { trace, stats, endTurn, recordComparison, recordUsage } from "./index.ts";
 import { directory } from "./store.ts";
 import { comparisons, recordBenchmark } from "./metrics.ts";
-import { collect, sessions, trail, transcripts } from "./sessions.ts";
+import { collect, merge, sessions, trail, transcripts } from "./sessions.ts";
 
 const base = mkdtempSync(join(tmpdir(), "trace-test-"));
 process.env.TRACE_CACHE_DIR = base;
@@ -567,4 +568,29 @@ test("the uses of a name reach through namespaces, settings and quoted names, an
   const many = uses(repo, "Budget"), left = /(\d+) files left out/.exec(many);
   assert.ok(many.length <= 6000, String(many.length));
   assert.equal(many.match(/\.(?:ts|env):\d/g)!.length - 1 + Number(left![1]), 905);
+});
+
+test("sessions: the database of another computer is added once, and a damaged copy changes nothing", () => {
+  const here = join(directory("sessions"), "sessions.sqlite"), before = sessions({limit: 9999}).total;
+  const there = join(base, "there.sqlite"), other = new DatabaseSync(there);
+  const empty = join(base, "empty.sqlite"), none = new DatabaseSync(empty);
+  for (const {sql} of new DatabaseSync(here).prepare("SELECT sql FROM sqlite_master WHERE type='table'").all() as {sql: string}[]) { other.exec(sql); none.exec(sql); }
+  none.close();
+  assert.throws(() => merge(empty), /no run/);
+  other.exec(`INSERT INTO runs VALUES ('far','far','helper','/far/builder-1','medium',NULL,1000,2000);
+    INSERT INTO requests VALUES ('q1','far',NULL,1000,'m',1,2,3,4); INSERT INTO calls VALUES ('c1','far','q1','Bash','search',1000,NULL,NULL,NULL)`);
+  merge(there);
+  other.exec("INSERT INTO requests VALUES ('q2','far',NULL,1500,'m',1,1,1,1); UPDATE calls SET ms=5,chars=70,failed=0; UPDATE runs SET ended=3000");
+  merge(there);
+  assert.deepEqual(merge(there), {runs: 1, added: 0});
+  const after = sessions({limit: 9999}), far = after.runs.find(r => r.id === "far")!;
+  assert.deepEqual([after.total.runs - before.runs, after.total.requests - before.requests, after.total.input - before.input], [1, 2, 9]);
+  assert.deepEqual([far.ended, far.calls], [3000, 1]);
+  assert.deepEqual([sessions({under: "/far"}).total.runs, sessions({under: "/fa"}).total.runs], [1, 0]);
+  other.close();
+  const bytes = readFileSync(there), torn = join(base, "torn.sqlite");
+  writeFileSync(torn, bytes.subarray(0, bytes.length / 2));
+  assert.throws(() => merge(torn));
+  assert.throws(() => merge(join(base, "absent.sqlite")));
+  assert.deepEqual(sessions({limit: 9999}).total, after.total);
 });

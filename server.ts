@@ -31,7 +31,7 @@ export function serve(repo: string, port = 8766) {
       if (url.pathname === "/api/sessions") {
         const days = Number(url.searchParams.get("days") ?? 2), kind = url.searchParams.get("kind") ?? "";
         if (!(days > 0 && days <= 3650)) return res.writeHead(400).end();
-        const found = sessions({since: Date.now() - days * 86400e3, kind, limit: 200}), names = titles(found.runs.map(r => r.id));
+        const found = sessions({since: Date.now() - days * 86400e3, kind, under: url.searchParams.get("under") ?? "", limit: 1000}), names = titles(found.runs.map(r => r.id));
         return json({...found, runs: found.runs.map(r => ({...r, title: names.get(r.id) ?? ""}))});
       }
       if (url.pathname === "/api/trail") return json(trail(url.searchParams.get("run") ?? ""));

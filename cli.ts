@@ -6,7 +6,7 @@ import { uses } from "./uses.ts";
 const usage = `node trace/run.mjs <repo> [--json | --context] [--limit 8] <task | --file path | --symbol name | --changes | --map | --stats | --coverage>
 node trace/run.mjs <repo> --uses <name> [folder]
 node trace/run.mjs <repo> --dashboard [--port 8766]
-node trace/run.mjs --collect <folder of transcripts>...
+node trace/run.mjs --collect <folder of transcripts, or sessions.sqlite of another computer>...
 node trace/run.mjs <repo> --source-only [--model MODEL] [--effort LEVEL] [--json] [task or stdin]
 node trace/run.mjs <repo> --pair ID --baseline INPUT_WITHOUT_TRACE --input INPUT_WITH_TRACE
 File paths are relative to the Git root. Use -- before tasks beginning with a dash.`;
@@ -27,8 +27,10 @@ try {
   }
   else if (v.collect) {
     if (!root || Object.keys(v).length > 1) throw Error(usage);
-    const {collect, transcripts} = await import("./sessions.ts");
-    const files = [root, ...task].flatMap(transcripts);
+    const {collect, merge, transcripts} = await import("./sessions.ts");
+    const given = [root, ...task], copies = given.filter(path => path.endsWith(".sqlite"));
+    for (const copy of copies) { const {runs, added} = merge(copy); console.log(`${runs} runs of another computer, ${added} of them new`); }
+    const files = given.filter(path => !copies.includes(path)).flatMap(transcripts);
     console.log(`${collect(files)} request lines read from ${files.length} transcripts`);
   }
   else if (v["source-only"]) {

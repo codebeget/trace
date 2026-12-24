@@ -60,10 +60,11 @@ td:first-child small{overflow-wrap:anywhere}
 <main>
   <section aria-labelledby="t1">
     <h1 id="t1">Where the agents' work went</h1>
-    <p class="lede">Every run on this computer that was collected, read from the transcripts that Claude Code keeps. Trace stores sizes, times, paths and the names that were searched for. It stores no prompt, answer, command or tool output.</p>
+    <p class="lede">Every run that was collected on this computer or added from another one, read from the transcripts that Claude Code keeps. Trace stores sizes, times, paths and the names that were searched for. It stores no prompt, answer, command or tool output.</p>
     <div class="pick">
       <label>Runs of <select id="kind"><option value="helper">helpers</option><option value="conversation">conversations</option><option value="">both</option></select></label>
       <label>that ended in the last <select id="days"><option value="1">day</option><option value="2" selected>2 days</option><option value="7">7 days</option><option value="30">30 days</option></select></label>
+      <label>in <select id="under"><option value="">every folder</option></select></label>
     </div>
     <dl id="tiles"></dl>
   </section>
@@ -73,8 +74,8 @@ td:first-child small{overflow-wrap:anywhere}
     <div class="scroll"><table id="phases"></table></div>
   </section>
   <section aria-labelledby="t3">
-    <h2 id="t3">Helpers day by day</h2>
-    <p class="lede">Helpers with 15 requests or more, by the day they started. The figures are medians: half of the helpers were below. The last column counts the helpers that ran the shift-left step before their first edit, out of those that edited.</p>
+    <h2 id="t3">Day by day</h2>
+    <p class="lede">Runs with 15 requests or more, by the day they started. The figures are medians: half of the runs were below. The last column counts the runs that ran the shift-left step before their first edit, out of those that edited.</p>
     <div class="scroll"><table id="byday"></table></div>
   </section>
   <section aria-labelledby="t4">
@@ -94,7 +95,8 @@ const when = at => new Date(at).toLocaleString('en-GB', {day: 'numeric', month: 
 const head = names => `<thead><tr>${names.map(n => `<th>${n}</th>`).join('')}</tr></thead>`
 const empty = text => `<caption class="empty">${text}</caption>`
 
-function show({runs, total, phases, days}) {
+function show({runs, total, phases, days, homes}) {
+  for (const home of homes) if (![...$('under').options].some(o => o.value === home)) $('under').add(new Option(home, home))
   const tile = (name, value, note) => `<div><dt>${name}</dt><dd>${value}</dd><p>${note}</p></div>`
   $('tiles').innerHTML = total.requests ? [
     tile('Runs', num(total.runs), 'with at least one request'),
@@ -107,9 +109,9 @@ function show({runs, total, phases, days}) {
   $('phases').innerHTML = phases.length ? head(['Work', 'Context read', '', 'Requests', 'Tool calls', 'Characters returned', 'Time in tools', 'Failed calls']) + `<tbody>${phases.map(p =>
     `<tr><td>${safe(p.phase)}</td><td class="bar" title="${num(p.input)} tokens"><i style="width:${100 * p.input / top}%"></i></td><td><b>${share(p.input, total.input)}</b></td><td>${num(p.requests)}</td><td>${num(p.calls)}</td><td>${short(p.chars)}</td><td>${span(p.ms)}</td><td>${num(p.failed)}</td></tr>`).join('')}</tbody>`
     : empty('No run ended in this time. Collect older ones with <code>node run.mjs --collect</code> and the folder of the transcripts.')
-  $('byday').innerHTML = days.length ? head(['Day', 'Helpers', 'Requests', 'Context read', 'Context at the start', 'Context at the end', 'Shift-left before the first edit']) + `<tbody>${days.map(d =>
-    `<tr><td>${safe(d.day)}</td><td>${num(d.helpers)}</td><td>${num(d.requests)}</td><td>${short(d.input)}</td><td>${short(d.first)}</td><td>${short(d.last)}</td><td>${d.edited ? `<b>${num(d.checked)}</b> of ${num(d.edited)}` : '—'}</td></tr>`).join('')}</tbody>`
-    : empty('No helper with 15 requests in this time.')
+  $('byday').innerHTML = days.length ? head(['Day', 'Runs', 'Requests', 'Context read', 'Context at the start', 'Context at the end', 'Shift-left before the first edit']) + `<tbody>${days.map(d =>
+    `<tr><td>${safe(d.day)}</td><td>${num(d.runs)}</td><td>${num(d.requests)}</td><td>${short(d.input)}</td><td>${short(d.first)}</td><td>${short(d.last)}</td><td>${d.edited ? `<b>${num(d.checked)}</b> of ${num(d.edited)}` : '—'}</td></tr>`).join('')}</tbody>`
+    : empty('No run with 15 requests in this time.')
   $('shown').textContent = runs.length < total.runs ? `The newest ${num(runs.length)} of ${num(total.runs)}. Choose one to see what it opened and searched for.` : 'Choose one to see what it opened and searched for.'
   $('runs').innerHTML = runs.length ? head(['Run', 'Started', 'Lasted', 'Requests', 'Tool calls', 'Context read', 'From the cache', 'Context, first → last', 'Output']) + `<tbody>${runs.map(r =>
     `<tr><td><button class="run" data-run="${safe(r.id)}" aria-expanded="false">${safe(r.title || (r.kind === 'helper' ? 'Helper ' : 'Conversation ') + r.id.slice(0, 8))}</button><small>${safe((r.model ?? '').replace('claude-', ''))}${r.effort ? ' · ' + safe(r.effort) : ''} · ${safe(r.project.split('/').pop())}</small></td><td>${when(r.started)}</td><td>${span(r.ended - r.started)}</td><td>${num(r.requests)}</td><td>${num(r.calls)}</td><td>${short(r.input)}</td><td>${share(r.cached, r.input)}</td><td>${short(r.first)} → ${short(r.last)}</td><td>${short(r.output)}</td></tr>`).join('')}</tbody>`
@@ -134,11 +136,19 @@ let asked = 0
 function load() {
   const mine = ++asked
   $('updated').textContent = 'Reading local records…'
-  fetch(`/api/sessions?days=${$('days').value}&kind=${$('kind').value}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject())
+  fetch(`/api/sessions?days=${$('days').value}&kind=${$('kind').value}&under=${encodeURIComponent($('under').value)}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject())
     .then(data => { if (mine === asked) show(data) }).catch(() => { if (mine === asked) $('updated').textContent = 'The records could not be read.' })
 }
-$('kind').addEventListener('change', load)
-$('days').addEventListener('change', load)
+// The choices stand in the address, so a view can be kept or opened again.
+const picks = ['kind', 'days', 'under']
+for (const [id, value] of new URLSearchParams(location.search)) if (picks.includes(id)) {
+  if (id === 'under' && value) $(id).add(new Option(value, value))
+  $(id).value = value
+}
+for (const id of picks) $(id).addEventListener('change', () => {
+  history.replaceState(null, '', '?' + new URLSearchParams(picks.map(p => [p, $(p).value])))
+  load()
+})
 load()
 </script>
 </html>
