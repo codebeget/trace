@@ -51,6 +51,18 @@ td:first-child small{overflow-wrap:anywhere}
 .trail{text-align:left!important;white-space:normal!important;max-width:none!important}
 .trail ol{margin:0;padding:0 0 0 26px;max-height:340px;overflow:auto}
 .trail li{padding:2px 0;overflow-wrap:anywhere}
+@media(max-width:670px){
+ header{flex-wrap:wrap;gap:8px 12px;padding:12px 0}
+ header nav{order:1;width:100%;flex-wrap:wrap}
+ header nav a{padding:6px 8px;font-size:13px}
+ .pick label,.pick select{min-width:0;max-width:100%}
+ #tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #tiles>div{padding:12px 10px 12px 0}
+ #tiles>div:last-child{grid-column:span 2}
+ section{margin-top:22px}
+ th:first-child,td:first-child{min-width:100px}
+ .bar{width:16%;min-width:64px}
+}
 </style>
 <header>
   <b>Trace</b>
@@ -60,7 +72,7 @@ td:first-child small{overflow-wrap:anywhere}
 <main>
   <section aria-labelledby="t1">
     <h1 id="t1">Where the agents' work went</h1>
-    <p class="lede">Every run that was collected on this computer or added from another one, read from the transcripts that Claude Code keeps. Trace stores sizes, times, paths and the names that were searched for. It stores no prompt, answer, command or tool output.</p>
+    <p class="lede">Local runs and imported sessions. Depending on the source, Trace can show timing, usage, file paths and searched names. The summary omits prompts, replies, commands and tool output.</p>
     <div class="pick">
       <label>Runs of <select id="kind"><option value="helper">helpers</option><option value="conversation">conversations</option><option value="">both</option></select></label>
       <label>that ended in the last <select id="days"><option value="1">day</option><option value="2" selected>2 days</option><option value="7">7 days</option><option value="30">30 days</option></select></label>
@@ -70,7 +82,7 @@ td:first-child small{overflow-wrap:anywhere}
   </section>
   <section aria-labelledby="t2">
     <h2 id="t2">What the context was read for</h2>
-    <p class="lede">Each request to the model reads the whole context again. It counts for the first thing that the model then did.</p>
+    <p class="lede">Input counts once under the first linked tool. When links are missing, unmatched input is unattributed. Tool counts include calls without a request link.</p>
     <div class="scroll"><table id="phases"></table></div>
   </section>
   <section aria-labelledby="t3">
@@ -89,7 +101,7 @@ const $ = id => document.getElementById(id)
 const safe = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const num = (value, digits = 0) => Number.isFinite(value) ? value.toLocaleString('en-US', {maximumFractionDigits: digits, minimumFractionDigits: digits}) : '—'
 const short = n => n >= 1e9 ? num(n / 1e9, 1) + ' bn' : n >= 1e6 ? num(n / 1e6, 1) + ' M' : n >= 1e3 ? num(n / 1e3) + ' k' : num(n)
-const span = ms => ms >= 36e5 ? num(ms / 36e5, 1) + ' h' : ms >= 6e4 ? num(ms / 6e4) + ' min' : num(ms / 1e3) + ' s'
+const span = ms => ms < 1000 ? num(ms) + ' ms' : ms >= 36e5 ? num(ms / 36e5, 1) + ' h' : ms >= 6e4 ? num(ms / 6e4) + ' min' : num(ms / 1e3) + ' s'
 const share = (part, whole) => whole ? num(100 * part / whole, 1) + '%' : '—'
 const when = at => new Date(at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})
 const head = names => `<thead><tr>${names.map(n => `<th>${n}</th>`).join('')}</tr></thead>`
@@ -98,16 +110,17 @@ const empty = text => `<caption class="empty">${text}</caption>`
 function show({runs, total, phases, days, homes}) {
   for (const home of homes) if (![...$('under').options].some(o => o.value === home)) $('under').add(new Option(home, home))
   const tile = (name, value, note) => `<div><dt>${name}</dt><dd>${value}</dd><p>${note}</p></div>`
-  $('tiles').innerHTML = total.requests ? [
-    tile('Runs', num(total.runs), 'with at least one request'),
-    tile('Requests to the model', num(total.requests), num(total.requests / total.runs) + ' for each run on average'),
+  $('tiles').innerHTML = total.runs ? [
+    tile('Runs', num(total.runs), num(total.calls) + ' tool calls'),
+    tile('Requests to the model', num(total.requests), num(total.requests / total.runs, 1) + ' for each run on average'),
     tile('Context read', short(total.input), 'tokens, every request counted whole'),
-    tile('From the cache', share(total.cached, total.input), 'costs a tenth of fresh input'),
+    tile('From the cache', share(total.cached, total.input), 'share of input tokens'),
     tile('Written by the model', short(total.output), 'tokens'),
   ].join('') : ''
+  const covered = (value, measured, calls) => measured ? value + (measured < calls ? '<small>' + num(measured) + ' of ' + num(calls) + ' measured</small>' : '') : '—'
   const top = Math.max(...phases.map(p => p.input), 1)
   $('phases').innerHTML = phases.length ? head(['Work', 'Context read', '', 'Requests', 'Tool calls', 'Characters returned', 'Time in tools', 'Failed calls']) + `<tbody>${phases.map(p =>
-    `<tr><td>${safe(p.phase)}</td><td class="bar" title="${num(p.input)} tokens"><i style="width:${100 * p.input / top}%"></i></td><td><b>${share(p.input, total.input)}</b></td><td>${num(p.requests)}</td><td>${num(p.calls)}</td><td>${short(p.chars)}</td><td>${span(p.ms)}</td><td>${num(p.failed)}</td></tr>`).join('')}</tbody>`
+    `<tr><td>${safe(p.phase)}</td><td class="bar" title="${num(p.input)} tokens"><i style="width:${100 * p.input / top}%"></i></td><td><b>${share(p.input, total.input)}</b></td><td>${num(p.requests)}</td><td>${num(p.calls)}</td><td>${covered(short(p.chars), p.measured, p.calls)}</td><td title="${p.timed ? num(p.ms) + ' ms' : 'Timing unavailable'}">${covered(span(p.ms), p.timed, p.calls)}</td><td>${covered(num(p.failed), p.outcomes, p.calls)}</td></tr>`).join('')}</tbody>`
     : empty('No run ended in this time. Collect older ones with <code>node run.mjs --collect</code> and the folder of the transcripts.')
   $('byday').innerHTML = days.length ? head(['Day', 'Runs', 'Requests', 'Context read', 'Context at the start', 'Context at the end', 'Shift-left before the first edit']) + `<tbody>${days.map(d =>
     `<tr><td>${safe(d.day)}</td><td>${num(d.runs)}</td><td>${num(d.requests)}</td><td>${short(d.input)}</td><td>${short(d.first)}</td><td>${short(d.last)}</td><td>${d.edited ? `<b>${num(d.checked)}</b> of ${num(d.edited)}` : '—'}</td></tr>`).join('')}</tbody>`

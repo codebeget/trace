@@ -193,34 +193,47 @@ export function merge(path: string) {
 }
 
 type Total = {requests: number; calls: number; input: number; cached: number; written: number; output: number};
-export type SessionRun = Total & {id: string; session: string; kind: string; project: string; effort: string | null; model: string;
-  started: number; ended: number; first: number; last: number};
+export type SessionRun = Total & {id: string; session: string; kind: string; project: string; effort: string | null; model: string | null;
+  started: number; ended: number; first: number | null; last: number | null};
 // One day of runs that did real work. `checked` ran the step before their first edit that asks for the earliest check.
 export type Day = {day: string; runs: number; requests: number; input: number; first: number; last: number; edited: number; checked: number};
-export type Phase = {phase: string; calls: number; ms: number; chars: number; failed: number; requests: number; input: number};
+export type Phase = {phase: string; calls: number; ms: number; timed: number; chars: number; measured: number; failed: number; outcomes: number; requests: number; input: number};
 
-// `since` is a time in milliseconds. A request belongs to the phase of its first call: its context was read to make it.
+// `since` is a time in milliseconds. Each request pays for its first linked call. A run with incomplete links cannot prove which unpaired requests were answers.
 // `under` is a folder: a copy from another computer is told apart by where its projects are.
 export function sessions({since = 0, limit = 500, kind = "", under = ""} = {}) {
   const db = open();
   try {
+    db.exec("BEGIN");
     const where = "r.ended>=? AND (?='' OR r.kind=?) AND substr(r.project||'/',1,length(?))=?", folder = under && under.replace(/\/*$/, "/");
     const asked = [since, kind, kind, folder, folder] as const;
-    const runs = db.prepare(`SELECT r.id,r.session,r.kind,r.project,r.effort,r.started,r.ended,q.*,
+    const active = `${where} AND (q.id IS NOT NULL OR EXISTS (SELECT 1 FROM calls WHERE run=r.id))`;
+    const runs = db.prepare(`SELECT r.id,r.session,r.kind,r.project,r.effort,r.started,r.ended,
+        count(q.id) requests, coalesce(sum(q.fresh+q.written+q.cached),0) input, coalesce(sum(q.cached),0) cached,
+        coalesce(sum(q.written),0) written, coalesce(sum(q.output),0) output, max(q.model) model,
         (SELECT count(*) FROM calls c WHERE c.run=r.id) calls,
-        (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at LIMIT 1) first,
-        (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at DESC LIMIT 1) last
-      FROM runs r JOIN (SELECT run, count(*) requests, sum(fresh+written+cached) input, sum(cached) cached, sum(written) written, sum(output) output,
-        max(model) model FROM requests GROUP BY run) q ON q.run=r.id WHERE ${where} ORDER BY r.started DESC LIMIT ?`).all(...asked, limit) as unknown as SessionRun[];
-    const total = db.prepare(`SELECT count(DISTINCT r.id) runs, count(*) requests, sum(fresh+written+cached) input, sum(cached) cached, sum(written) written, sum(output) output
-      FROM requests q JOIN runs r ON r.id=q.run WHERE ${where}`).get(...asked) as unknown as Total & {runs: number};
+        (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at,id LIMIT 1) first,
+        (SELECT fresh+written+cached FROM requests WHERE run=r.id ORDER BY at DESC,id DESC LIMIT 1) last
+      FROM runs r LEFT JOIN requests q ON q.run=r.id WHERE ${active}
+      GROUP BY r.id ORDER BY r.started DESC, r.id LIMIT ?`).all(...asked, limit) as unknown as SessionRun[];
+    const total = db.prepare(`SELECT count(DISTINCT r.id) runs, count(q.id) requests, coalesce(sum(fresh+written+cached),0) input,
+        coalesce(sum(cached),0) cached, coalesce(sum(written),0) written, coalesce(sum(output),0) output
+      FROM runs r LEFT JOIN requests q ON r.id=q.run WHERE ${active}`).get(...asked) as unknown as Omit<Total, "calls"> & {runs: number};
     const phases = db.prepare(`WITH seen AS (SELECT c.* FROM calls c JOIN runs r ON r.id=c.run WHERE ${where}),
-        asked AS (SELECT q.id, q.fresh+q.written+q.cached input, coalesce((SELECT phase FROM calls c WHERE c.request=q.id ORDER BY at,id LIMIT 1),'answer') phase
-          FROM requests q JOIN runs r ON r.id=q.run WHERE ${where})
-      SELECT a.phase, coalesce(s.calls,0) calls, coalesce(s.ms,0) ms, coalesce(s.chars,0) chars, coalesce(s.failed,0) failed, a.requests, a.input
-      FROM (SELECT phase, count(*) requests, sum(input) input FROM asked GROUP BY phase) a
-      LEFT JOIN (SELECT phase, count(*) calls, sum(ms) ms, sum(chars) chars, sum(failed) failed FROM seen GROUP BY phase) s ON s.phase=a.phase
-      ORDER BY a.input DESC`).all(...asked, ...asked) as unknown as Phase[];
+        unlinked AS (SELECT DISTINCT c.run FROM seen c WHERE c.request='' OR NOT EXISTS
+          (SELECT 1 FROM requests q WHERE q.id=c.request AND q.run=c.run)),
+        charged AS (SELECT q.fresh+q.written+q.cached input, coalesce(
+          (SELECT phase FROM calls c INDEXED BY calls_request WHERE c.request=q.id AND c.run=q.run AND q.id<>'' ORDER BY at,id LIMIT 1),
+          CASE WHEN q.run IN unlinked THEN 'unattributed' ELSE 'answer' END) phase
+          FROM requests q JOIN runs r ON r.id=q.run WHERE ${where}),
+        usage AS (SELECT phase, count(*) requests, sum(input) input FROM charged GROUP BY phase),
+        work AS (SELECT phase, count(*) calls, sum(ms) ms, count(ms) timed, sum(chars) chars, count(chars) measured,
+          sum(failed) failed, count(failed) outcomes FROM seen GROUP BY phase)
+      SELECT coalesce(a.phase,s.phase) phase, coalesce(s.calls,0) calls, coalesce(s.ms,0) ms, coalesce(s.timed,0) timed,
+        coalesce(s.chars,0) chars, coalesce(s.measured,0) measured, coalesce(s.failed,0) failed, coalesce(s.outcomes,0) outcomes,
+        coalesce(a.requests,0) requests, coalesce(a.input,0) input
+      FROM usage a FULL OUTER JOIN work s ON s.phase=a.phase
+      ORDER BY input DESC, calls DESC, phase`).all(...asked, ...asked) as unknown as Phase[];
     const middle = (values: number[]) => values.sort((a, b) => a - b)[values.length >> 1] ?? 0;
     const worked = db.prepare(`SELECT date(r.started/1000,'unixepoch','localtime') day, count(*) requests, sum(fresh+written+cached) input,
         (SELECT min(at) FROM calls WHERE run=r.id AND phase='edit') edit,
@@ -234,7 +247,8 @@ export function sessions({since = 0, limit = 500, kind = "", under = ""} = {}) {
       edited: list.filter(w => w.edit !== null).length, checked: list.filter(w => w.edit !== null && w.step !== null && w.step <= w.edit).length}));
     const homes = [...new Set((db.prepare("SELECT DISTINCT project FROM runs").all() as {project: string}[])
       .map(r => r.project.split("/").slice(0, 3).join("/")).filter(home => home.startsWith("/")))].sort();
-    return {runs, total, phases, days, homes};
+    db.exec("COMMIT");
+    return {runs, total: {...total, calls: phases.reduce((n, p) => n + p.calls, 0)}, phases, days, homes};
   } finally { db.close(); }
 }
 

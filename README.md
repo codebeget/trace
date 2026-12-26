@@ -36,6 +36,25 @@ node --test trace/trace.test.ts
 
 `--changes` shows working changes and nearby code. The audit lists modules that tests do not import directly. A test can still reach those modules through another file. Run the affected project's checks as well.
 
+## Reuse a code graph
+
+From the root of this repository, try a related-file lookup and a test recommendation on the same snapshot.
+
+```sh
+node --input-type=module <<'JS'
+import { propagation } from "./index.ts";
+
+const view = propagation(".");
+console.table(view.rankRelated("graph.ts").slice(0, 5));
+const result = view.decide({ changed: ["graph.ts"], limit: 2 });
+console.dir(result, { depth: null });
+JS
+```
+
+`rankRelated` follows direct imports in either direction and files that changed together in Git. Use `rankTask` for a question written in words. Rebuild the snapshot after editing files or switching commits.
+
+`decide` explains which source each test reaches, directly or through one caller. Check `uncovered` even when you get a recommendation. Trace can abstain when it finds no link. It does not run tests or establish coverage. See the [API reference](REFERENCE.md#propagation-research-api) for planned changes, filters and partial results.
+
 ## Connect Codex
 
 Review [what can reach the model](ARCHITECTURE.md#what-leaves-the-process) before enabling hooks. A scoped request such as `Read source under src/ for totals() and readItems()` can include masked code in the prompt.

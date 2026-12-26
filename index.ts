@@ -3,12 +3,14 @@ import { join, posix } from "node:path";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { past, type PastChange } from "./history.ts";
 import { predict } from "./predict.ts";
+import { testSelector } from "./decision.ts";
 import { countWords } from "./text.ts";
 import { analyze, connect, directTests, eligible, manifest, maskLiterals, testFile, type Entry, type Graph, type Packages, type Tally } from "./graph.ts";
 import { digest, directory, indexBytes, readIndex, saveIndex, type Seen } from "./store.ts";
 import { attempt, attempts, confidence, finish, pair, record, runs, type Metrics, type Turn } from "./metrics.ts";
 
 export { directTests };
+export type { CheckRequest, CheckDecision } from "./decision.ts";
 export interface Query {
   prompt?: string;
   /** More of the request, read only for the files that it names. An orchestrator's brief holds a task and much procedure. */
@@ -299,6 +301,10 @@ function named(root: string, text: string, entries: Entry[]): Hit[] {
   return [...found].slice(0, 4).map(path => ({path, score: 3, why: "named in the request"}));
 }
 
+function sources(entries: Entry[]) {
+  return entries.flatMap(({path, facts}) => facts.text ? [{path, pathWords: countWords(path), text: facts.text}] : []);
+}
+
 function find(q: Query, graph: Graph, entries: Entry[], history: readonly PastChange[], changed: string[]): Hit[] {
   if (q.changes) {
     const present = new Set(entries.map(e => e.path));
@@ -309,8 +315,7 @@ function find(q: Query, graph: Graph, entries: Entry[], history: readonly PastCh
     return entries.some(e => e.path === path) ? [{path, why: "file"}] : [];
   }
   if (q.symbol) return graph.flatMap(e => e.symbols.filter(s => s.name === q.symbol).map(s => ({path: e.path, line: s.line, why: "definition"})));
-  const source = entries.flatMap(({path, facts}) => facts.text ? [{path, pathWords: countWords(path), text: facts.text}] : []);
-  return predict(q.prompt!, source, history).filter(c => c.score > 0).map(({path, signals, score}) => ({
+  return predict(q.prompt!, sources(entries), history).filter(c => c.score > 0).map(({path, signals, score}) => ({
     path, score: +score.toFixed(4), why: Object.keys(signals).filter(k => signals[k as keyof typeof signals] > 0).join(", "),
   }));
 }
@@ -477,7 +482,13 @@ export function closeTurn(repo: string, turn: TurnId, requests: readonly (readon
   endTurn(repo, turn);
 }
 
-export function trace(repo: string, q: Query, origin: Origin = {source: "library"}) {
+type TraceResult<Files> = ReturnType<typeof neighbours> & {
+  hash: string; revision: string; files: Files; context: string; hints: string[]; metrics: Metrics;
+};
+export function trace(repo: string, q: Query & {map: true}, origin?: Origin): TraceResult<Graph>;
+export function trace(repo: string, q: Query & {map?: false}, origin?: Origin): TraceResult<Hit[]>;
+export function trace(repo: string, q: Query, origin?: Origin): TraceResult<Graph | Hit[]>;
+export function trace(repo: string, q: Query, origin: Origin = {source: "library"}): TraceResult<Graph | Hit[]> {
   const start = performance.now(), root = top(repo), dir = directory(root);
   const choices = (["prompt", "file", "symbol", "changes", "map"] as const).filter(k => q[k]);
   const limit = q.limit ?? 8;
@@ -606,3 +617,77 @@ export function fileEntry(repo: string, name: string) {
 export const stats = (repo: string) => runs(directory(top(repo)));
 export const recordComparison = (repo: string, id: number, baseline: number, input: number) =>
   pair(directory(top(repo)), id, baseline, input);
+
+/** One working-tree snapshot. Rebuild after edits. No run, prompt or usage record is written. */
+export function propagation(repo: string) {
+  const root = top(repo);
+  const {revision, hash, graph, files, history} = scan(root, directory(root), "prompt", metricsFor("library", "prompt"));
+  const source = sources(files);
+  const neighbours = new Map(source.map(f => [f.path, new Set<string>()]));
+  for (const file of graph) {
+    const adjacent = neighbours.get(file.path);
+    if (!adjacent) continue;
+    for (const {path} of file.imports) {
+      adjacent.add(path);
+      neighbours.get(path)?.add(file.path);
+    }
+  }
+
+  // Index file -> changes, not all pairs of files in every commit.
+  const postings = new Map<string, PastChange[]>();
+  for (const change of history) for (const path of change.changed) {
+    const bucket = postings.get(path);
+    if (bucket) bucket.push(change);
+    else postings.set(path, [change]);
+  }
+
+  function sharedCounts(seed: string) {
+    const counts = new Map<string, number>();
+    for (const change of postings.get(seed) ?? []) for (const path of change.changed) {
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  type Scored = {path: string; score: number};
+  const byScore = (a: Scored, b: Scored) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+  // Only direct links and files from this seed's commits can receive a positive structural score.
+  function rankRelated(seed: string, include: (path: string) => boolean = () => true) {
+    const adjacent = neighbours.get(seed);
+    if (!adjacent) return [];
+    const counts = sharedCounts(seed);
+    const paths = new Set([...adjacent, ...counts.keys()]);
+    const candidates = [...paths].filter(path => path !== seed && neighbours.has(path) && include(path));
+    const peak = candidates.reduce((max, path) => Math.max(max, counts.get(path) ?? 0), 1);
+    return candidates.map(path => {
+      const shared = counts.get(path) ?? 0;
+      const linked = adjacent.has(path);
+      return {path, shared, linked, score: shared / peak + Number(linked)};
+    }).sort(byScore);
+  }
+
+  function rank(seed: string, include: (path: string) => boolean = () => true) {
+    const adjacent = neighbours.get(seed);
+    if (!adjacent) return [];
+    const counts = sharedCounts(seed);
+    const candidates = predict(seed, source, history).filter(c => c.path !== seed && include(c.path));
+    const peak = candidates.reduce((max, c) => Math.max(max, counts.get(c.path) ?? 0), 1);
+    const best = candidates[0]?.score || 1;
+    return candidates.map(({path, score: baseline}) => {
+      const shared = counts.get(path) ?? 0;
+      const linked = adjacent.has(path);
+      const score = baseline / best + shared / peak + Number(linked);
+      return {path, shared, linked, baseline, score};
+    }).filter(c => c.score > 0).sort(byScore);
+  }
+
+  // Use the same snapshot and history as the seed ranking. No second scan or prompt logging.
+  function rankTask(task: string, include: (path: string) => boolean = () => true) {
+    if (!task.trim()) return [];
+    return predict(task, source, history).filter(c => c.score > 0 && include(c.path));
+  }
+
+  const decide = testSelector(graph, path => neighbours.has(path));
+  return {revision, snapshot: hash, rank, rankRelated, rankTask, decide};
+}

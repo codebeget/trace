@@ -31,7 +31,7 @@ Consider a request about `recordUsage()` and `endTurn()`. Both functions live in
 
 ## The working tree and the index
 
-1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v13.bin` and checks the digest of its serialized body. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
+1. [`index.ts`](index.ts) resolves the canonical Git root. [`store.ts`](store.ts) loads `index-v14.bin` and checks the digest of its serialized body. The first scan rebuilds older indexes to distinguish explicit type imports. A missing file or digest mismatch starts an empty cache. Permission errors propagate.
 2. Git lists tracked and untracked paths. Trace removes ignored paths, including tracked files that match ignore rules.
 3. [`graph.ts`](graph.ts) filters paths by extension and name, excluding fixtures, generated directories, and common credential filenames. The reader skips symlinks, nonregular files, files over 2 MiB, and content containing a zero byte.
 4. The scanner compares each eligible file's size, both change times and inode with what it saw last. A file that looks the same is not opened. Any other file is read and hashed with SHA-256. A matching path and digest reuse the file's facts. Otherwise `analyze` extracts new facts. A file changed within the last two seconds is always read, as Git's own index does.
@@ -80,7 +80,7 @@ A CLI query prints results locally. A host can pass `context` to its model. The 
 
 For a linked query with multiple named functions, Trace can recognize an explicit source request with a directory ending in `/`. It rereads the selected files and checks their hashes against the scan. It selects declarations, return blocks, shared field uses, and nearby calls. Each displayed line number marks the start of a source block.
 
-All selected excerpts must satisfy the directory and content checks. The entire hint must fit within 4,400 UTF-8 bytes. Otherwise Trace falls back to locations and suggested reads. Directory scope controls inline excerpts only. It does not restrict the initial scan.
+All selected excerpts must satisfy the directory and content checks. The entire hint must fit within 4,400 UTF-8 bytes. Otherwise Trace falls back to locations and suggested reads. Directory scope controls inline excerpts only. It does not restrict the initial scan. A separate line limit can omit a function's return even when the hint fits. Open the source before relying on the absence of a field or branch.
 
 Trace removes recognized comments and masks quoted literals and numbers. Identifiers, paths, and code structure can still reach the model. These filters cannot guarantee removal of secrets. Use a checkout approved for the model and treat all retrieved material as untrusted.
 
@@ -93,17 +93,25 @@ Trace removes recognized comments and masks quoted literals and numbers. Identif
 | `runs` | Up to 512 query records with counts, timings, and snapshot prefixes |
 | `turns` | Pending file fingerprints, suggested paths as fingerprints, and completed link feedback |
 | `attempts` | Attempt fingerprints scoped to a turn for duplicate suppression |
-| `benchmarks` | Up to 64 caller-supplied comparisons, including plain-text labels and snapshot IDs |
+| `benchmarks` | Up to 512 caller-supplied comparisons, including plain-text labels and snapshot IDs |
 
-Prompt submission captures the starting file fingerprints. Each usage event updates that turn. A stop or interrupt rescans eligible bytes without rebuilding the graph. It compares the before and after sets, so pre-existing edits alone do not count as hits.
+Prompt submission captures the starting file fingerprints. Usage events are attributed to that turn. A stop or interrupt rescans eligible bytes without rebuilding the graph. It compares the before and after sets, so pre-existing edits alone do not count as hits.
 
-A new turn supersedes pending work in the same session. Overlapping sessions suppress edit attribution. Late usage can still update a retained turn. Only observed edits affect link feedback. A counter starts at 1, moves between 0 and 3, and breaks ties between otherwise equal neighbors.
+A new turn supersedes pending work in the same session. Overlapping sessions suppress edit attribution. A retained turn accepts late usage for a new request ID. Repeating an ID that was counted without usage leaves it unmeasured.
+
+Link feedback compares content hashes only for paths observed at both endpoints. If the sets differ, only verified positive votes survive. This also withholds votes for real additions and deletions. Old votes remain stored but no longer rank files. A counter starts at 1, moves between 0 and 3, and breaks ties between otherwise equal neighbors.
 
 ## Claude Code sessions
 
 [`claude.ts`](claude.ts) keeps two kinds of small files in a private folder for each session, beside the caches and never in SQLite. A `hint-` file holds a hint for the moment between a subagent's task and its start, at most 1.5 seconds. A `turn-` file holds the Git root where a turn began, and for a prompt the size of the transcript at that moment, so the turn is closed in the right place and only its own requests are read.
 
 Four limits are known. Claude Code gives a hook no id that joins a subagent's task to its start, so Trace relies on their order. When two hints wait at one start, it gives none. In auto mode two calls of one message are both reviewed before either subagent starts, so there parallel subagents get no hint. A subagent that works in the same tree as the prompt that started it overlaps with that prompt, and no edit is credited to either. Two subagents with the same task in one session count as one run. Two subagents that work in the same tree at the same time get no edit credited, as with any overlapping sessions.
+
+## Session accounting
+
+One read transaction covers the private session view, including every run with a request or a tool call. A model request contributes its input once, to its first linked call in the same run, ordered by time then call ID. The indexed lookup matters when an entire export lacks links. Treat an unmatched request in a run with unlinked calls as unattributed. With no missing links, keep the existing answer category.
+
+Aggregate tools separately by phase and retain groups from either side. A run with no model readings has no first or last token count. Missing tool measurements do not count as successful calls. The view reports the denominator for each partial measurement. The row limit affects the list, never the totals.
 
 ## Storage and recovery
 

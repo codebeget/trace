@@ -8,6 +8,8 @@ export type Metrics = {
   total: number; indexed: number; reused: number; bytes: number; edges: number;
   skipped: number; matches: number; scanMs: number; ms: number; ok: boolean; recorded: boolean; opened?: number;
   hints?: number; contextBytes?: number; baselineBytes?: number; hits?: number; changed?: number;
+  /** Paths observed at just one endpoint. Only comparable edits contribute to changed and hits. */
+  observationGaps?: number;
   requests?: number; measured?: number; input?: number; cached?: number; output?: number;
   first?: {input:number; cached:number};
   pairedBaseline?: number; pairedInput?: number;
@@ -38,6 +40,9 @@ export const runs = (dir: string): Run[] => database(dir, false, db =>
 
 const fingerprint = (name: string) => digest(name).slice(0, 24);
 const linkKey = (seed: string, path: string) => fingerprint(seed + "\0" + path);
+// Version both endpoints. An older process can still finish a turn opened by a newer one.
+const feedbackVersion = 2;
+const verifiedKey = (key: string) => feedbackVersion + ":" + key;
 type FileStamp = Pick<Entry,"path" | "hash">;
 const snapshot = (files: FileStamp[]) => Object.fromEntries(files.map(f => [fingerprint(f.path), f.hash.slice(0,24)]));
 
@@ -53,11 +58,11 @@ export function confidence(dir: string, seed: string) {
       }
     });
   } catch { /* The graph still works without telemetry. */ }
-  return (path: string) => counters.size ? counters.get(linkKey(seed, path)) ?? 1 : 1;
+  return (path: string) => counters.size ? counters.get(verifiedKey(linkKey(seed, path))) ?? 1 : 1;
 }
 
 export function record(dir: string, metrics: Metrics, turn?: Turn) {
-  const pending = turn && JSON.stringify({before: snapshot(turn.files), paths: turn.suggested.map(fingerprint),
+  const pending = turn && JSON.stringify({version: feedbackVersion, before: snapshot(turn.files), paths: turn.suggested.map(fingerprint),
     links: turn.linked.map(path => [fingerprint(path), linkKey(turn.suggested[0]!, path)])});
   return database(dir, true, db => {
     if (turn) {
@@ -93,11 +98,28 @@ export function finish(dir: string, key: string, files: FileStamp[]) {
     if (!pending) return;
     let feedback = null;
     if (pending !== "overlap") {
-      const {before, paths, links}: {before: Record<string,string>; paths: string[]; links: [string,string][]} = JSON.parse(pending);
-      const changed = new Set([...Object.keys(before), ...Object.keys(after)].filter(k => before[k] !== after[k]));
+      const {version, before, paths, links}: {
+        version?: number; before: Record<string,string>; paths: string[]; links: [string,string][];
+      } = JSON.parse(pending);
+      const changed = new Set<string>();
+      let gaps = 0;
+      for (const path of Object.keys(before)) {
+        if (after[path] === undefined) gaps++;
+        else if (before[path] !== after[path]) changed.add(path);
+      }
+      for (const path of Object.keys(after)) if (before[path] === undefined) gaps++;
+      run.observationGaps = gaps;
       run.changed = changed.size;
       run.hits = paths.filter(k => changed.has(k)).length;
-      if (changed.size && links.length) feedback = JSON.stringify(Object.fromEntries(links.map(([path,k]) => [k,changed.has(path)])));
+      if (version === feedbackVersion && changed.size && links.length) {
+        // A negative vote on a visible neighbour can promote a missing one indirectly.
+        const votes: Record<string,boolean> = {};
+        for (const [path,k] of links) {
+          const hit = changed.has(path);
+          if (hit || (!gaps && before[path] !== undefined)) votes[verifiedKey(k)] = hit;
+        }
+        if (Object.keys(votes).length) feedback = JSON.stringify(votes);
+      }
     }
     db.prepare("UPDATE turns SET pending=NULL,feedback=? WHERE key=?").run(feedback, key);
   });
@@ -174,7 +196,8 @@ export function attempts(dir: string, key: string, list: readonly (readonly [id:
     }
   });
 }
-export const attempt = (dir: string, key: string, id: string, usage?: Record<string, unknown>) => attempts(dir, key, [[id, usage]]);
+export const attempt = (dir: string, key: string, id: string, usage?: Record<string, unknown>) =>
+  attempts(dir, key, [usage === undefined ? [id] : [id, usage]]);
 
 // Only a caller with a matched control can measure whole-task input savings.
 export function pair(dir: string, id: number, baseline: number, input: number) {

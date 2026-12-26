@@ -320,7 +320,8 @@ test("Claude Code: a subagent gets its hint in the checkout that its task names,
   const hook = (event: object) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {
     cwd: elsewhere, encoding: "utf8", input: JSON.stringify({session_id: "PRIVATE_SESSION", cwd: elsewhere, ...event}),
   }));
-  const task = "CHECKOUT: " + repo + ", already claimed.\nreconcile ledger PRIVATE_PROMPT";
+  const checkout = /\s/.test(repo) ? `"${repo}"` : repo;
+  const task = "CHECKOUT: " + checkout + ", already claimed.\nreconcile ledger PRIVATE_PROMPT";
   const call = {hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: task, subagent_type: "general-purpose", run_in_background: true}};
   let started = 0;
   const start = (type: string) => hook({hook_event_name: "SubagentStart", agent_id: "agent-" + ++started, agent_type: type});
@@ -472,7 +473,7 @@ test("review of 23 December 2026: a named file beside a named function, names of
 
 test("review of 23 December 2026: the checkout of a brief, turns of parallel subagents, and a turn that ends elsewhere", () => {
   const spaced = realpathSync(mkdtempSync(join(base, "with a space-")));
-  const {repo,put} = setup(), other = setup(), start = setup().repo;
+  const {repo} = setup(), other = setup(), start = setup().repo;
   renameSync(repo, join(spaced, "repo"));
   const tree = join(spaced, "repo");
   writeFileSync(join(tree, "ledger.ts"), "export function reconcileLedger(){}");
@@ -606,4 +607,171 @@ test("the territory: a file that comes or goes moves no other file, and stands i
   const grown = settle([...files, ...Array.from({length: 30}, (_, n) => ({path: `ab/g${n}.ts`, group: "ab"}))], first);
   assert.deepEqual(files.filter(f => grown.indexOf(f.path) !== first.indexOf(f.path)), [], "a new package moves nobody");
   assert.equal(new Set(grown.filter(Boolean)).size, 150);
+});
+
+test("propagation ranks direct neighbours and repeated pairs, filters before limiting, and freezes the snapshot", async () => {
+  const { propagation } = await import("./index.ts");
+  const { repo, git, put } = setup();
+  put("order.ts", 'import "./price";');
+  put("price.ts", "export const cost = 1;");
+  put("client.ts", 'import "./order";');
+  put("order.test.ts", 'import "./order";');
+  put("archive.ts", "export const version = 1;");
+  git("add", ".");
+  git("commit", "-qm", "initial");
+  put("price.ts", "export const order = 2;");
+  put("order.ts", 'import "./price"; export const item = 2;');
+  git("commit", "-qam", "adjust");
+  const view = propagation(repo);
+  const hits = view.rank("order.ts");
+  assert.equal(view.rankTask("version")[0]?.path, "archive.ts");
+  assert.deepEqual(view.rankTask(""), []);
+  assert.deepEqual(view.rankTask("version", () => false), []);
+  assert.deepEqual(view.rankRelated("order.ts"), [
+    {path: "price.ts", shared: 2, linked: true, score: 2},
+    {path: "client.ts", shared: 1, linked: true, score: 1.5},
+    {path: "archive.ts", shared: 1, linked: false, score: 0.5},
+  ]);
+  assert.equal(view.rankRelated("order.ts", p => p === "client.ts")[0]?.score, 2);
+  assert.deepEqual(view.rankRelated("order.test.ts"), []);
+  assert.deepEqual(view.rankRelated("unknown.ts"), []);
+  assert.equal(hits[0]?.path, "price.ts");
+  assert.equal(hits[0]?.shared, 2);
+  assert.equal(hits.find(h => h.path === "client.ts")?.linked, true);
+  assert.equal(hits.find(h => h.path === "archive.ts")?.linked, false);
+  assert.deepEqual(hits.map(h => h.path).sort(), ["archive.ts", "client.ts", "price.ts"]);
+  assert.deepEqual(view.rank("unknown.ts"), []);
+  assert.deepEqual(view.rank("order.test.ts"), []);
+  assert.deepEqual(view.rank("order.ts", p => p === "client.ts").map(h => h.path), ["client.ts"]);
+  put("client.ts", "export const x = 1;");
+  assert.deepEqual(view.rank("order.ts"), hits);
+  assert.equal(propagation(repo).rank("order.ts").find(h => h.path === "client.ts")?.linked, false);
+});
+
+test("test selection covers new changes first, respects task context and never repeats a known test", async () => {
+  const { propagation } = await import("./index.ts");
+  const {repo,put} = setup();
+  put("src/order.ts", "export const order = 1;");
+  put("src/tax.ts", "export const tax = 2;");
+  put("src/cart.ts", "import './order';");
+  put("src/basket.ts", "import './cart';");
+  put("test/support.ts", "import '../src/order';");
+  put("test/a.test.ts", "import '../src/order';");
+  put("test/refund.test.ts", "import '../src/order';");
+  put("test/both.test.ts", "import '../src/order'; import '../src/tax';");
+  put("test/caller.test.ts", "import '../src/cart';");
+  put("test/deep.test.ts", "import '../src/basket';");
+  put("test/discount.test.ts", "export const discount = 1;");
+  const view = propagation(repo);
+  const changed = ["src/tax.ts","src/order.ts","src/order.ts"];
+  const pick = view.decide({changed, task:"refund", limit:1});
+  assert.deepEqual(pick, {action:"check", reason:"selected", plannedOnly:[], uncovered:[], checks:[
+    {path:"test/both.test.ts", evidence:[{source:"src/order.ts"},{source:"src/tax.ts"}]},
+  ]});
+  const one = {changed:["src/order.ts"],task:"refund"};
+  assert.equal(view.decide(one).checks[0]?.path,"test/refund.test.ts");
+  assert.equal(view.decide({...one, task:"discount"}).checks[0]?.path,"test/a.test.ts");
+  const known = ["test/a.test.ts","test/refund.test.ts","test/both.test.ts"];
+  const indirect = view.decide({...one,known});
+  assert.deepEqual(indirect.checks,[{path:"test/caller.test.ts",evidence:[{source:"src/order.ts",via:"src/cart.ts"}]}]);
+  assert.equal(view.decide({...one,known:[...known,"test/caller.test.ts"]}).reason,"already-known");
+  assert.equal(view.decide({...one,known}, p=>p!=="src/cart.ts").action,"abstain");
+  assert.deepEqual(view.decide({changed,known:["test/both.test.ts"],limit:1}).uncovered,["src/tax.ts"]);
+  assert.equal(view.decide({changed}, p=>p!=="src/tax.ts").action,"abstain");
+  assert.deepEqual(stats(repo),[]);
+});
+
+test("test selection is bounded, deterministic, snapshot-local and honest about missing evidence", async () => {
+  const { propagation } = await import("./index.ts");
+  const {repo,put} = setup();
+  put("src.ts","export const n=1;");
+  put("loop.ts","import './src'; import './loop';");
+  const view = propagation(repo);
+  const request = {changed:["src.ts"]};
+  assert.equal(view.decide(request).reason,"no-linked-checks");
+  for (const changed of [[],["../src.ts"],["src.ts","missing.ts"],["test/missing.test.ts"]]) {
+    const decision = view.decide({changed});
+    assert.equal(decision.action,"abstain");
+    assert.deepEqual(decision.checks,[]);
+  }
+  for (const limit of [-1,0,1.5,NaN,11]) assert.throws(()=>view.decide({...request,limit}),RangeError);
+  put("src.test.ts","import './loop'; import './src';");
+  assert.equal(view.decide(request).action,"abstain");
+  const next = propagation(repo);
+  assert.deepEqual(next.decide(request).checks,[{path:"src.test.ts",evidence:[{source:"src.ts"}]}]);
+  assert.equal(next.decide({changed:["src.test.ts"]}).action,"abstain");
+  assert.equal(next.decide(request, path=>!path.endsWith(".test.ts")).action,"abstain");
+  assert.throws(()=>next.decide({...request,known:["./src.test.ts"]}),TypeError);
+});
+
+test("type-only imports stay visible for navigation without displacing executable test links", async () => {
+  const { propagation } = await import("./index.ts");
+  const {repo,put} = setup();
+  put("pay.ts","export type Amount = number;\nexport function refund(a:Amount){return a;}");
+  put("a.test.ts","import type {Amount} from './pay';");
+  put("b.test.ts","import {type Amount} from './pay';");
+  put("adapter.ts","export type {Amount} from './pay';");
+  put("c.test.ts","import './adapter';");
+  put("z.test.ts","import {type Amount, refund} from './pay'; refund(1);");
+  const query = {changed:["pay.ts"],task:"refund calculation"};
+  const view = propagation(repo);
+  assert.equal(view.decide(query).checks[0]?.path,"z.test.ts");
+  assert.equal(view.decide({...query,known:["z.test.ts"]}).action,"abstain");
+  assert.ok(trace(repo,{file:"pay.ts"}).tests.some(test=>test.path==="a.test.ts"));
+  put("a.test.ts","import type {Amount} from './pay'; import './pay';");
+  assert.equal(propagation(repo).decide(query).checks[0]?.path,"a.test.ts");
+});
+
+test("a planned source absent from the edit list gets the first check without being called an edit", async () => {
+  const { propagation } = await import("./index.ts");
+  const {repo,put} = setup();
+  put("price.ts","export const price=1;");
+  put("billing.ts","export const bill=1;");
+  put("a.test.ts","import './price';");
+  put("z.test.ts","import './billing';");
+  const view = propagation(repo);
+  const request = {changed:["price.ts"],planned:["price.ts","billing.ts","billing.ts"],limit:1};
+  const result = view.decide(request);
+  assert.deepEqual(result.plannedOnly,["billing.ts"]);
+  assert.deepEqual(result.checks.map(c=>c.path),["z.test.ts"]);
+  assert.deepEqual(result.uncovered,["price.ts"]);
+  assert.equal(result.reason,"partial");
+  assert.deepEqual(view.decide({...request,limit:2}).checks.map(c=>c.path),["z.test.ts","a.test.ts"]);
+  assert.deepEqual(view.decide({...request,known:["z.test.ts"]}).uncovered,["billing.ts"]);
+  assert.equal(view.decide(request, p=>p!=="billing.ts").action,"abstain");
+  assert.equal(view.decide({...request,planned:["missing.ts"]}).action,"abstain");
+});
+
+test("sessions count each tool phase even without a request link and never infer a link from time", () => {
+  const db = new DatabaseSync(join(directory("sessions"), "sessions.sqlite"));
+  try {
+    sessions();
+    db.exec(`INSERT INTO runs VALUES
+      ('mixed','mixed','helper','/phases/a',NULL,NULL,1,3000),
+      ('tools','tools','helper','/phases/b',NULL,NULL,1,2000),
+      ('answer','answer','conversation','/phases/c',NULL,NULL,1,4000),
+      ('idle','idle','helper','/phases/d',NULL,NULL,1,5000);
+    INSERT INTO requests VALUES
+      ('req-a','mixed',NULL,1,'m',1,2,3,4), ('req-b','mixed',NULL,3,'m',9,0,0,1),
+      ('req-c','answer',NULL,2,'m',1,0,0,1);
+    INSERT INTO calls VALUES
+      ('op-a','mixed','req-a','Read','read',2,10,300,0),
+      ('op-b','mixed','req-a','Bash','check',2,20,70,1),
+      ('op-c','mixed','','Bash','check',3,5,NULL,NULL),
+      ('op-d','tools','req-c','Read','read',2,NULL,50,0)`);
+    const {total, runs, phases} = sessions({under: "/phases"});
+    assert.deepEqual(phases.map(p => [p.phase, p.calls, p.requests, p.input]).sort(), [
+      ["answer", 0, 1, 1], ["check", 2, 0, 0], ["read", 2, 1, 6], ["unattributed", 0, 1, 9],
+    ]);
+    assert.deepEqual([total.runs, total.requests, total.calls, total.input], [3, 3, 4, 16]);
+    const work = phases.find(p => p.phase === "check")!;
+    assert.deepEqual([work.failed, work.outcomes, work.ms, work.timed, work.chars, work.measured], [1, 1, 25, 2, 70, 1]);
+    assert.equal(phases.find(p => p.phase === "read")?.timed, 1);
+    const empty = sessions({under: "/phases/d"});
+    assert.deepEqual([empty.total.runs, empty.total.requests, empty.total.calls, empty.total.input, empty.phases.length], [0, 0, 0, 0, 0]);
+    assert.deepEqual(runs.map(r => [r.id, r.requests, r.calls]).sort(), [["answer", 1, 0], ["mixed", 2, 3], ["tools", 0, 1]]);
+    const only = sessions({kind: "helper", under: "/phases/b"});
+    assert.deepEqual([only.total.runs, only.total.requests, only.total.calls, only.runs[0]?.first], [1, 0, 1, null]);
+    assert.equal(sessions({under: "/phases", limit: 1, since: 2500}).total.calls, 3);
+  } finally { db.close(); }
 });

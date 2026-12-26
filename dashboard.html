@@ -134,7 +134,7 @@ const stamp = r => new Date(r.at).toLocaleDateString('en-GB',{day:'numeric',mont
 const pct = (n,d) => d ? num(100*n/d)+'%' : '—'
 const comparable = r => r.mode==='prompt' && r.hints>0 && Number.isFinite(r.contextBytes) && Number.isFinite(r.baselineBytes)
 const paired = r => Number.isFinite(r.pairedBaseline) && Number.isFinite(r.pairedInput)
-const assessed = r => r.mode==='prompt' && r.changed>0 && r.hints>0 && Number.isFinite(r.hits)
+const assessed = r => r.mode==='prompt' && r.observationGaps===0 && r.changed>0 && r.hints>0 && Number.isFinite(r.hits)
 const partial = r => r.source==='codex' && r.mode==='prompt' && (r.changed==null || !r.requests || r.measured!==r.requests)
 const delta = (rows,key1,key2) => sum(rows,key1)-sum(rows,key2)
 let runs=[], shown=[], bars=[], selected, comparisons=[]
@@ -266,7 +266,7 @@ function summary() {
   $('stats').innerHTML=
     metric('Median latency',num(median),n?'P95 · '+num(times[Math.ceil(n*.95)-1])+' ms':'No successful runs','ms')+
     metric('Index reuse',pct(sum(ok,'reused'),sum(ok,'total')),num(sum(ok,'indexed'))+' files indexed')+
-    metric('Prediction hit rate',pct(hits,predictions.length),predictions.length?hits+' of '+predictions.length+' edited turns with hints':'Awaiting edits with suggestions')+
+    metric('Prediction hit rate',pct(hits,predictions.length),predictions.length?hits+' of '+predictions.length+' edited turns with hints and matching file sets':'Awaiting comparable edits with hints')+
     metric('Est. shortlist reduction',prompts.length?num(before-after):'—',prompts.length?'vs full path list · '+prompts.length+(prompts.length===1?' prompt':' prompts'):'No comparable hints','tokens')
   const measured=shown.filter(r=>r.measured>0), pairs=shown.filter(paired)
   const line=(label,value)=>`<div class="count"><span class="muted">${label}</span><b>${value}</b></div>`
@@ -302,7 +302,8 @@ function select(r,scroll=false) {
     field('Index reuse',num(r.reused)+' of '+num(r.total))+
     field('Bytes scanned',num(r.bytes))+
     (r.mode==='prompt'?field('Suggestions',num(r.hints)):'')+
-    (r.changed!=null?field('Suggested / total edits',num(r.hits)+' / '+num(r.changed)):'')+
+    (r.changed!=null?field(r.observationGaps==null?'Legacy hits / changes':'Hits / observed edits',num(r.hits)+' / '+num(r.changed)):'')+
+    (r.observationGaps>0?field('Paths seen in only one scan',num(r.observationGaps)):'')+
     (comparable(r)?field('Shortlist / full list · bytes',num(r.contextBytes)+' / '+num(r.baselineBytes)):'')+
     (partial(r)?field('Hook coverage',r.changed==null?'Partial · no final snapshot':'Partial · missing usage'):'')+
     (r.requests?field('Requests with usage',(r.measured??0)+' of '+r.requests):'')+
@@ -328,7 +329,7 @@ function render() {
     <i style="height:${100*r.scanMs/(peak||1)}%"></i><i style="height:${100*(r.ms-r.scanMs)/(peak||1)}%"></i></button>`).join('')
   $('axis').innerHTML=`<span>${stamp(bars[0])}</span><span class="push">Latest ${bars.length} · Peak ${num(peak)} ms</span>`
   $('count').textContent=shown.length+' of '+runs.length+' runs · '+shown.filter(r=>!r.ok).length+' failed'
-  $('history').innerHTML=shown.map(r=>`<tr id="run${r.id}"><td><button aria-label="Inspect run ${r.id}">#${r.id}</button></td><td>${stamp(r)}</td><td>${safe(r.mode)}${partial(r)?' · partial':''}</td>
+  $('history').innerHTML=shown.map(r=>`<tr id="run${r.id}"><td><button aria-label="Inspect run ${r.id}">#${r.id}</button></td><td>${stamp(r)}</td><td>${safe(r.mode)}${partial(r)||r.observationGaps>0?' · partial':''}</td>
     <td>${num(r.total)}</td><td>${pct(r.reused,r.total)}</td><td>${num(r.hints)}</td><td>${r.ok?num(r.ms)+' ms':'<b class="failure">Failed</b>'}</td></tr>`).join('')
   select(shown.find(r=>r.id===selected)??shown[0])
 }

@@ -27,7 +27,7 @@ export function uses(repo: string, name: string, folder = ".") {
   // Tests come last, so they are the first to be left out.
   for (const [path, {line, places}] of [...files].sort(([a], [b]) => Number(testFile(a)) - Number(testFile(b)) || (a < b ? -1 : 1))) {
     const [, dir, rest] = /^((?:apps|packages|libs|crates|services)\/[^/]+|[^/]+)\/(.+)$/.exec(path) ?? ["", "(top)", path];
-    const heading = testFile(path) && !inTests ? "\ntests" : "";
+    const heading: string = testFile(path) && !inTests ? "\ntests" : "";
     const part = (heading || dir !== home ? `${heading}\n${dir}: ` : ", ") + `${rest}:${line}${places > 1 ? ` (${places})` : ""}`;
     if (answer.length + part.length > LONGEST - 90) break;
     answer += part; left--; home = dir!; inTests ||= heading !== "";

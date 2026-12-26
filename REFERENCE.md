@@ -4,14 +4,14 @@
 
 ## Command line
 
-`node trace/run.mjs <repo> <operation>` accepts a directory inside a Git working tree. Trace resolves its root. File arguments use root-relative paths. The [CLI](cli.ts) accepts one operation per invocation.
+`node trace/run.mjs <repo> <operation>` accepts a directory inside a Git working tree. File queries use root-relative paths. For `--uses`, Git searches from the supplied directory. Pass the repository root for a project-wide search. The [CLI](cli.ts) accepts one operation per invocation.
 
 | Operation | Result |
 | --- | --- |
 | `"task description"` | Ranked files, related files, and likely tests. Use `--` before a task that starts with a dash. |
 | `--file trace/index.ts` | The indexed file and nearby dependencies, consumers, and tests. |
 | `--symbol recordUsage` | Exact, case-sensitive definition matches with one-based line numbers. |
-| `--uses recordUsage [folder]` | Every tracked code or settings file that holds the name as a whole word, tests last, in at most 6,000 characters. It reads text, so it also lists another thing with the same name. |
+| `--uses recordUsage [folder]` | Tracked code and settings within the search directory that hold the name as a whole word, tests last, in at most 6,000 characters. An optional folder narrows the search. Text matches can include unrelated uses of the same name. |
 | `--changes` | Eligible tracked changes against `HEAD`, including deletions, plus untracked files. Before the first commit, all eligible files count as changes. |
 | `--map` | JSON for the full resolved file graph. |
 | `--coverage` | How many files are in the graph, how many imports led to a file, and what was left out and why. Add `--json` for the lists. |
@@ -130,11 +130,12 @@ A query takes `mentions` beside `prompt`: more of the request, read only for the
 | `baselineBytes`, `contextBytes` | Bytes in the newline-separated path list and generated hint. The dashboard estimates tokens by rounding each byte count divided by four up to an integer. |
 | `requests`, `measured`, `first` | Observed attempts, attempts with valid input and output, and first-attempt input and cache counts when available. |
 | `input`, `cached`, `output` | Totals for reported usage. Uncached input is `input - cached` when cache counts are complete. |
-| `hints`, `changed`, `hits` | Suggested paths, paths changed during the turn, and their intersection. The dashboard counts an edited turn with hints as a hit if any suggested path changed. |
+| `hints`, `changed`, `hits` | Suggested paths, verified content changes on paths observed twice, and their intersection. |
+| `observationGaps` | Number of paths seen in only one scan. New, deleted and unreadable files can all cause gaps. The hit rate requires zero gaps. Legacy rows without this field stay in history. |
 
 ### Sessions
 
-Trace also records every run of every agent, whichever folder it worked in. `SubagentStop`, `Stop` and `Interrupt` read what the transcripts gained since the last time, about 0.1 s for a run that just ended. Load the runs from before the hooks once:
+Trace can show sessions collected by local hooks or imported from another database. `SubagentStop`, `Stop` and `Interrupt` read what the transcripts gained since the last time, about 0.1 s for a run that just ended. Load the runs from before the hooks once:
 
 ```sh
 node trace/run.mjs --collect ~/.claude/projects/<project>
@@ -149,6 +150,8 @@ node trace/run.mjs --collect there.sqlite        # here
 
 `/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A searched name that looks like a key is left out. The title of a helper is read from its transcript folder when the page asks and is not stored.
 
+A phase without model requests can still show tools. **Unattributed** means the run has missing request links, so the input cannot reliably be assigned. It stays in the totals. The phase table labels partial coverage. A dash means the measurement is unavailable. Summed tool times can overlap. They are not elapsed session time.
+
 `/territory` draws one hexagon for each source file and colors it by how much agents read it, or by how often and how lately it changed. The amount of reading is an estimate: the output of a call that names several files is split evenly among them. On one repository of 2,000 files, the 5% that changed most and latest took about 35% of the later changes. Adding the heat of neighboring files did not forecast better, so a cell shows only its own file. The hexagons are a way to draw. The list beside the map holds the answer.
 
 On 23 December 2026 the totals of 4,649 transcripts were compared with a separate count in Python. Requests (129,366), input tokens, output tokens and tool calls (160,484) were equal.
@@ -162,3 +165,35 @@ Each row includes `at`, `task`, `model`, `snapshot`, `without`, and `with`. Opti
 Timing uses milliseconds. `queryMs` is part of `hookMs`. Net tool time equals `toolMs - overlapMs`. The remaining time equals elapsed time minus `clientMs`, `hookMs`, and net tool time. Optional `firstTokenMs` and `streamingMs` must appear together and fit inside that remainder. Ordinary usage hooks do not measure these intervals. The dashboard labels the balance **Client gaps**.
 
 The dashboard groups matching task, snapshot, rate card, treatment, and control names. Use distinct task labels for different prompts or model configurations. Only records tagged `gpt-6.3-astra-standard` receive the [dashboard's cost estimate](dashboard.html).
+
+## Propagation research API
+
+`const view = propagation(repo)` freezes the working tree and the history reachable from HEAD in memory. Reuse the view for related queries and rebuild when the tree or HEAD changes. Its `revision` identifies HEAD and its `snapshot` identifies the indexed contents. The normal private index cache is used. This API records no agent run.
+
+```ts
+const decision = view.decide({
+  changed: ["src/order.ts"],
+  planned: ["src/order.ts", "src/tax.ts"],
+  task: "refund a cancelled order",
+  known: ["test/checkout.test.ts"],
+  limit: 2,
+}, path => path.startsWith("src/") || path.startsWith("test/"));
+```
+
+Use root-relative paths. `known` excludes checks already considered. Optional `planned` paths absent from `changed` get first priority and appear in `plannedOnly`. They might be intentionally unchanged. Each slot favors new direct imports, then reach through one caller, then task words in test filenames and path order. Recognized type-only edges are skipped. The limit defaults to 3 and accepts 1–10. The predicate applies to sources, intermediate callers and tests. It does not limit scanning.
+
+`action: "check"` returns paths with the sources they reach and an optional intermediate `via`. Inspect `uncovered` for remaining sources. `action: "abstain"` returns no tests and explains why. Missing or disallowed sources reject the whole request. These are static links. The caller must verify the snapshot, runner eligibility and actual outcomes.
+
+`view.rank("src/order.ts", path => path.startsWith("src/")).slice(0, 5)` returns other non-test source files. Unknown seeds return an empty list. The optional predicate filters candidates before normalization. It controls output, not which repository files Trace may read. Only use this with a repository the operator may inspect.
+
+Each candidate has its normal Trace score for the seed path (`baseline`), a direct graph link in either direction (`linked`) and a count of shared history entries (`shared`). The experimental score adds the baseline divided by the highest remaining baseline, the count divided by the highest remaining count, and one for a link. Missing signals contribute zero. Path order breaks ties. Scores are relative ranks, not probabilities. A match in a later commit does not establish edit order or that an agent would benefit from seeing it.
+
+### Task suggestions
+
+Use `view.rankTask("adjust order totals", include)` to score the same frozen source and history with a task description. Results include the path, score and individual signals from `predict`. The predicate filters output before you take the first five. Empty input and nonpositive scores return no candidates. Use only task text available at the decision point. This method keeps the query in memory and records no run.
+
+### Structural suggestions
+
+Use `view.rankRelated("src/order.ts", include)` for the relationship-only ranking. This examines direct neighbours and the files from the seed's historical changes. It skips the repository-wide text prediction. Each result carries `path`, `shared`, `linked` and `score`. The score is the shared count divided by the largest included count (at least one), plus one for a direct link. Only positive scores are returned. If the seed has neither kind of evidence, the result is empty.
+
+The fast path computes the same structural component as deriving it from every result of `rank` and sorting again. Dropping the baseline term can change which files come first. The graph, history and lexical index are still built when creating a view. Reuse it only while its snapshot remains current.

@@ -48,7 +48,7 @@ export function analyze(name: string, text: string) {
   const namespaces: [name: string, spec: string][] = [];
   const functions = new Map<string, {line: number; end: number}>(), calls = new Map<string, number>(), fields = new Map<string, number>();
   const imports = new Set<string>(), provides = new Set<string>(), uses = new Set<string>(), exported = new Set<string>();
-  const refs = new Map<string, {names: Set<string>; all: boolean}>();
+  const refs = new Map<string, {names: Set<string>; values: Set<string>; all: boolean; typeOnly: boolean}>();
   if (/\.(?:[cm]?[jt]sx?|html?|css)$/i.test(name)) {
     if (/\.html?$/i.test(name)) {
       // An address with a scheme or a host is another site's file.
@@ -63,20 +63,30 @@ export function analyze(name: string, text: string) {
     for (const [at, spec, named] of sites) {
       const relative = /^\.{1,2}\//.test(spec);
       if (!relative && (!/^(?:@[\w.-]+\/)?[a-zA-Z][\w.-]*(?:\/[\w./-]+)?$/.test(spec) || spec.startsWith("node:"))) continue;
-      const ref = refs.get(spec) ?? {names: new Set<string>(), all: false};
+      const ref = refs.get(spec) ?? {names: new Set<string>(), values: new Set<string>(), all: false, typeOnly: true};
       refs.set(spec, ref);
       // `at` counts in the text as written. The masked copy is shorter after every literal, so it cannot be cut there.
       // An import list can run over a hundred lines. The clause ends at the last `;` or `}` of the statement before.
       const head = text.slice(Math.max(0, at - 16_000), at);
       const start = [...head.matchAll(/(?<![\w$.])(?:import|export)(?![\w$])/g)].at(-1);
-      const clause = named && start ? head.slice(start.index + 6).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").replace(/^\s*type\b/, "") : "";
+      const raw = named && start ? head.slice(start.index + 6).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "") : "";
+      const clause = raw.replace(/^\s*type\b/, "");
+      const typeClause = clause !== raw && !!clause.trim();
       const whole = /^\s*\*\s*as\s+([\w$]+)\s*$/.exec(clause);
       if (whole && /\bexport\s*$/.test(head.slice(0, start!.index + 6)) && /^\.{1,2}\//.test(spec)) namespaces.push([whole[1]!, spec]);
       const braces = /\{([^}]*)\}/.exec(clause);
-      if (!braces || /[;()=]/.test(clause) || clause.replace(braces[0], "").replace(",", "").trim()) ref.all = true;
+      if (!braces || /[;()=]/.test(clause) || clause.replace(braces[0], "").replace(",", "").trim()) {
+        ref.all = true;
+        if (!typeClause) ref.typeOnly = false;
+      }
       if (braces && !/[;()=]/.test(clause)) for (const part of braces[1]!.split(",")) {
-        const name = /^\s*(?:type\s+)?([\w$]+)/.exec(part)?.[1];
-        if (name) ref.names.add(name);
+        const item = /^\s*(type\s+(?!as\b))?([\w$]+)/.exec(part);
+        if (!item) continue;
+        ref.names.add(item[2]!);
+        if (!typeClause && !item[1]) {
+          ref.values.add(item[2]!);
+          ref.typeOnly = false;
+        }
       }
     }
     const lines = code.split("\n"), script = !testFile(name) && /\.[cm]?[jt]sx?$/i.test(name);
@@ -127,7 +137,9 @@ export function analyze(name: string, text: string) {
     }
   }
   return { symbols, imports, provides, uses, functions, calls, fields, exported, namespaces,
-    refs: [...refs].map(([spec, {names, all}]) => ({spec, names: [...names], all})), text: testFile(name) ? null : countWords(text) };
+    refs: [...refs].map(([spec, {names, values, all, typeOnly}]) => ({
+      spec, names: [...names], all, typeOnly, types: [...names].filter(name => !values.has(name)),
+    })), text: testFile(name) ? null : countWords(text) };
 }
 
 // How many imports were written and how many led to a file of the tree. An import of a published package leads outside.
@@ -175,19 +187,27 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
   };
   return entries.map(({ path: file, hash, facts }) => {
     const deps = new Map<string, string>();
+    // Type edges matter for navigation. A test needs a possible value edge instead.
+    const types = new Set<string>();
+    function addImport(target: string, typeOnly: boolean) {
+      if (!typeOnly) types.delete(target);
+      else if (!deps.has(target)) types.add(target);
+      deps.set(target, "import");
+    }
+    const typeSpecs = new Set(facts.refs.filter(ref => ref.typeOnly).map(ref => ref.spec));
     for (const spec of facts.imports) {
       const target = toFile(file, spec);
       if (tally) { tally.relative++; if (target) tally.relativeFound++; }
-      if (target) deps.set(target, "import");
+      if (target) addImport(target, typeSpecs.has(spec));
     }
-    for (const {spec, names, all} of facts.refs) {
+    for (const {spec, names, all, typeOnly, types: typeNames} of facts.refs) {
       if (/^\.{1,2}\//.test(spec)) {
         // A file that only passes names on: the import also means the file that declares each of them.
         const barrel = toFile(file, spec), home = barrel === undefined ? undefined : owners.find(d => !d || barrel.startsWith(d + "/"));
         const passes = barrel !== undefined && home !== undefined && byPath.get(barrel)?.passesOn;
         if (passes) for (const imported of names) {
           const files = exportedIn.get(home!)?.get(imported);
-          if (files && files.length <= 2) for (const provider of files) if (provider !== file && !deps.has(provider)) deps.set(provider, "import");
+          if (files && files.length <= 2) for (const provider of files) if (provider !== file) addImport(provider, typeNames.includes(imported));
         }
         continue;
       }
@@ -210,17 +230,18 @@ export function connect(entries: Entry[], removed: Map<string, Set<string>>, pac
       for (const imported of names) {
         const files = known?.get(imported);
         if (!files || files.length > 2) entry = true;
-        else for (const provider of files) if (provider !== file && !deps.has(provider)) deps.set(provider, "import");
+        else for (const provider of files) if (provider !== file) addImport(provider, typeNames.includes(imported));
       }
       const main = entry ? within(pkg.dir, target ?? (rest ? "." + rest : "index")) : undefined;
-      if (main && main !== file && !deps.has(main)) deps.set(main, "import");
+      if (main && main !== file) addImport(main, typeOnly);
       // A second import of the same file adds no link and still counts as found.
       if (tally && (deps.size > before || main || names.some(n => known?.get(n)?.length))) tally.workspaceFound++;
     }
     for (const key of facts.uses) for (const provider of providers.get(key) ?? []) {
       if (file !== provider && !deps.has(provider)) deps.set(provider, key);
     }
-    return { path: file, hash, symbols: facts.symbols, imports: [...deps].map(([path, via]) => ({path, via})) };
+    return { path: file, hash, symbols: facts.symbols, imports: [...deps].map(([path, via]) =>
+      ({path, via, ...(types.has(path) ? {typeOnly: true as const} : {})})) };
   });
 }
 
