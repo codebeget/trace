@@ -1,0 +1,5 @@
+{
+  "name": "trace",
+  "version": "0.3.0",
+  "description": "Local code graph for coding agents: likely files, callers and tests before the first search. No model, no key, no server."
+}
