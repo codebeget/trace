@@ -90,7 +90,40 @@ The spread between pairs is about 20% in turns and 16% in cost. Eight pairs can 
 | 7% | Reading code |
 | 24% | Landing, instructions and the rest |
 
-Ten of the 56 minutes were spent waiting for the model. The context was 54,000 tokens before any work and 218,000 at the end, and each request read all of it again: 439 of 461 million input tokens came from the cache. Searching and reading together are a quarter of the requests, so a perfect list of files could save a quarter of the tokens at most, and about 5% of the time. What costs is the number of requests times the size of the context. A tool for this harness has to keep the context small and the requests few. Naming files does neither.
+Ten of the 56 minutes were spent waiting for the model. The context was 54,000 tokens before any work and 218,000 at the end, and each request read all of it again: 439 of 461 million input tokens came from the cache. Searching and reading together are a quarter of the requests, and a perfect list of files saves about 5% of the time. An earlier version of this text said that it could save a quarter of the tokens at most. That counted requests and was wrong: it left out what an answer costs after its own request.
+
+### What an answer costs later
+
+An answer of a tool stays in the context, and every later request reads it again. The Sessions page charges each token to what brought it in. In 158 builder runs with 1.4 billion input tokens, answers to searches and reads made up 43% of the input, the first request 22%, and what the agent wrote itself 16%. In 111 helper runs, searches and reads made up 67%. The parts explain 93% and 96% of what was billed. They are estimated from characters, at 2.4 for one token.
+
+A replay priced five rules on the 43 of those runs in which no answer of a tool passed 10,500 characters, because newer runs have that limit. They hold 17% of the input tokens, and their contexts are smaller than those of the others. Cached input counted a tenth of fresh input, a write to the cache 1.25 and output 5.
+
+| Rule | Cost in the replay |
+| --- | ---: |
+| Put a look that directly follows another look into the same request | 11% lower, at most |
+| Looked-up text 30% shorter | 10% lower |
+| A helper looks before the first edit and hands back a fifth | 8% lower |
+| Compact at 120,000 to 150,000 tokens into 20,000 | 4% to 8% lower, and the range reaches zero |
+| The same into 8,000 | 16% to 18% lower, but real compactions left about 18,000 |
+| Drop looked-up text after 10 or 20 requests | 10% to 12% higher |
+
+Dropping old text loses because everything behind it is written to the cache again. After 28 real compactions the agents looked up four times as much text in the next ten requests as in the ten before, and the replay does not count that.
+
+### One sentence, tested live
+
+One sentence asks for the first two rules, and the hook now says it once to each agent: put independent looks into one message, and take only the lines you need. Twenty finished changes of one repository were given to Opus 5.6 at medium effort, at the commit before each, in three ways at the same minute. The agent had to name the declarations that the change would touch.
+
+| Twenty tasks | Plain | The sentence | The sentence and a command that prints single declarations |
+| --- | ---: | ---: | ---: |
+| Cost as Claude Code reports it | $23.19 | $17.62 | $17.28 |
+| Tokens written to the cache | 2.36 M | 1.73 M | 1.66 M |
+| Requests to the model | 144 | 137 | 147 |
+| Tool calls | 415 | 388 | 360 |
+| Declarations found, mean share | 36% | 36% | 36% |
+
+The sentence cost 24% less than plain (95% range 18% to 31%) and was cheaper in 18 of 20 tasks. The share found differed by one point, with a range of nine points down to seven up, so a loss is not excluded. In one task the plain run found 44% and both others gave no answer. The saving comes from shorter reads. The requests hardly fell, and the calls in each request did not rise: these agents already asked for several things at once. The command added nothing that could be seen and was left out. This test ran without hooks, so it says nothing about the hints or the links of the graph. No result here asks for a change to them.
+
+Limits: one repository, one model, and tasks that end when the place is found, after about seven requests. A change that is built and checked takes about 50, with fewer calls in each, and more of them are checks. The sentence together with a hint was not tested. In the test the sentence stood in the system prompt, and the hook gives it as context beside the prompt, and does not repeat it after a compaction.
 
 ## Design decisions and limits
 
