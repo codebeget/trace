@@ -19,6 +19,10 @@ import { digest, directory } from "./store.ts";
 // Subagents that read the web or settings. A list of source files tells them nothing.
 const NO_CODE = /^(?:claude-code-guide|web-fetch|statusline-setup)$/;
 
+// Said once to each agent. In 20 paired tasks on Opus 5.6 the runs that heard it cost 24% less (18% to 31%). They found
+// the same share of the code to change, give or take nine points. ENGINEERING.md has the test and its limits.
+const READING = "How to read here: each answer of a tool is paid for again by every later request. So put all looks that do not depend on each other into one message, as parallel calls, and take only the lines that you need.";
+
 type Event = {
   hook_event_name?: string; session_id?: string; cwd?: string; prompt?: string; prompt_id?: string;
   transcript_path?: string; agent_transcript_path?: string;
@@ -201,7 +205,9 @@ function run(event: Event) {
       try { from = statSync(event.transcript_path ?? "").size; } catch { /* No transcript yet: read all of it at the end. */ }
       begin(session(id), turn, {root: top(cwd), from});
     }
-    if (context) return {hookSpecificOutput: {hookEventName: name, additionalContext: context}};
+    const said = join(session(id), "seen-main"), rule = notice || existsSync(said) ? "" : READING;
+    if (rule) writeFileSync(said, "", {mode: 0o600});
+    if (context || rule) return {hookSpecificOutput: {hookEventName: name, additionalContext: [rule, context].filter(Boolean).join("\n\n")}};
   }
 
   if (name === "PreToolUse" && (event.tool_name === "Agent" || event.tool_name === "Task")) {
@@ -217,8 +223,8 @@ function run(event: Event) {
     const dir = session(id), seen = join(dir, "seen-" + digest(String(event.agent_id ?? "")).slice(0, 32));
     if (typeof event.agent_id === "string" && existsSync(seen)) return;
     writeFileSync(seen, "", {mode: 0o600});
-    const context = take(dir, typeof event.agent_type === "string" ? event.agent_type : "");
-    if (context) return {hookSpecificOutput: {hookEventName: name, additionalContext: context}};
+    const type = typeof event.agent_type === "string" ? event.agent_type : "", context = take(dir, type);
+    if (!NO_CODE.test(type)) return {hookSpecificOutput: {hookEventName: name, additionalContext: [READING, context].filter(Boolean).join("\n\n")}};
   }
 
   if (name === "SubagentStop" && typeof event.agent_transcript_path === "string") {

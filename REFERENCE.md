@@ -164,9 +164,9 @@ The adapter includes the agent ID in the session key. A missing turn identity pe
 
 | Event | Timeout | Behavior |
 | --- | ---: | --- |
-| `UserPromptSubmit` | 10 s | Returns `additionalContext`. Skips a slash command. |
+| `UserPromptSubmit` | 10 s | Returns `additionalContext`: a hint if there is one, and once in a session the reading rule. Skips a slash command. |
 | `PreToolUse` on `Agent` | 10 s | Finds the hint for the subagent's task and holds it. Returns nothing, so the call is not changed. |
-| `SubagentStart` | 5 s | Returns the held hint as `additionalContext`. |
+| `SubagentStart` | 5 s | Returns the reading rule, and the held hint if there is one, as `additionalContext`. A subagent that reads no code gets neither. |
 | `SubagentStop` | 20 s | Reads the subagent's transcript for token use and closes its turn. |
 | `Stop`, `Interrupt` | 20 s, 5 s | Reads the requests of the prompt from the transcript and closes the turn. |
 
@@ -193,6 +193,8 @@ Trace can show sessions collected by local hooks or imported from another databa
 ```sh
 node trace/run.mjs --collect ~/.claude/projects/<project>
 ```
+
+On the Sessions page, "What the context was read for" charges each request to the first thing that the model then did. "What filled the context" charges each token to what brought it in, once for every later request that read it again. Use the second table to choose what to make smaller.
 
 To add the runs of another computer, copy its database whole and collect the copy. A later copy adds only what is new.
 

@@ -269,6 +269,36 @@ export function sessions({since = 0, limit = 500, kind = "", under = ""} = {}) {
   } finally { db.close(); }
 }
 
+export type Load = {cause: string; tokens: number; share: number};
+
+const CHARS_PER_TOKEN = 2.4; // Measured on source code and command output of Claude Code runs. Prose has about four.
+
+/** What the input of the runs was made of. A model reads its whole context again at each request, so an answer of a tool
+ * is paid for once for every later request of its run. The phases above count the requests that a kind of work makes;
+ * this counts what the work leaves behind. An estimate: tokens come from characters, and the sum is not made to fit. */
+export function loads({since = 0, kind = "", under = ""} = {}): Load[] {
+  const db = open();
+  try {
+    const folder = under && under.replace(/\/*$/, "/"), where = "r.ended>=? AND (?='' OR r.kind=?) AND substr(r.project||'/',1,length(?))=?", asked = [since, kind, kind, folder, folder] as const;
+    const sum = new Map<string, number>(), add = (cause: string, tokens: number) => sum.set(cause, (sum.get(cause) ?? 0) + tokens);
+    const requests = db.prepare(`SELECT q.id, q.run, q.fresh+q.written+q.cached input, q.output FROM requests q JOIN runs r ON r.id=q.run WHERE ${where} ORDER BY q.run, q.at`)
+      .all(...asked) as {id: string; run: string; input: number; output: number}[];
+    // How many later requests of the same run still hold what this one brought. A context that shrinks by 40% was cut.
+    const left = new Map<string, number>();
+    let total = 0, after = 0;
+    for (let n = requests.length - 1; n >= 0; n--) {
+      const {id, run, input, output} = requests[n]!, next = requests[n + 1], first = requests[n - 1]?.run !== run;
+      after = next?.run !== run || next.input < input * 0.6 ? 0 : after + 1;
+      left.set(id, after); total += input;
+      add("what the agent wrote", output * after);
+      if (first || input < requests[n - 1]!.input * 0.6) add(first ? "the first request: rules, tools and task" : "what a cut left", input * (after + 1));
+    }
+    for (const {request, phase, chars} of db.prepare(`SELECT c.request, c.phase, sum(c.chars) chars FROM calls c JOIN runs r ON r.id=c.run WHERE ${where} AND c.chars>0 GROUP BY 1,2`)
+      .all(...asked) as {request: string; phase: string; chars: number}[]) add("output of " + phase, chars / CHARS_PER_TOKEN * (left.get(request) ?? 0));
+    return [...sum].map(([cause, tokens]) => ({cause, tokens: Math.round(tokens), share: total ? tokens / total : 0})).sort((a, b) => b.tokens - a.tokens);
+  } finally { db.close(); }
+}
+
 // What a run opened and searched for, in order.
 export function trail(id: string) {
   const db = open();

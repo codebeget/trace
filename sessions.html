@@ -85,6 +85,11 @@ td:first-child small{overflow-wrap:anywhere}
     <p class="lede">Input counts once under the first linked tool. When links are missing, unmatched input is unattributed. Tool counts include calls without a request link.</p>
     <div class="scroll"><table id="phases"></table></div>
   </section>
+  <section aria-labelledby="t5">
+    <h2 id="t5">What filled the context</h2>
+    <p class="lede">An answer of a tool stays in the context, and every later request pays for it again. This charges each token to what brought it in. An estimate from the number of characters, so the shares do not add up to 100%.</p>
+    <div class="scroll"><table id="loads"></table></div>
+  </section>
   <section aria-labelledby="t3">
     <h2 id="t3">Day by day</h2>
     <p class="lede">Runs with 15 requests or more, by the day they started. The figures are medians: half of the runs were below. The last column counts the runs that ran the shift-left step before their first edit, out of those that edited.</p>
@@ -107,7 +112,7 @@ const when = at => new Date(at).toLocaleString('en-GB', {day: 'numeric', month: 
 const head = names => `<thead><tr>${names.map(n => `<th>${n}</th>`).join('')}</tr></thead>`
 const empty = text => `<caption class="empty">${text}</caption>`
 
-function show({runs, total, phases, days, homes}) {
+function show({runs, total, phases, loads, days, homes}) {
   for (const home of homes) if (![...$('under').options].some(o => o.value === home)) $('under').add(new Option(home, home))
   const tile = (name, value, note) => `<div><dt>${name}</dt><dd>${value}</dd><p>${note}</p></div>`
   $('tiles').innerHTML = total.runs ? [
@@ -122,6 +127,9 @@ function show({runs, total, phases, days, homes}) {
   $('phases').innerHTML = phases.length ? head(['Work', 'Context read', '', 'Requests', 'Tool calls', 'Characters returned', 'Time in tools', 'Failed calls']) + `<tbody>${phases.map(p =>
     `<tr><td>${safe(p.phase)}</td><td class="bar" title="${num(p.input)} tokens"><i style="width:${100 * p.input / top}%"></i></td><td><b>${share(p.input, total.input)}</b></td><td>${num(p.requests)}</td><td>${num(p.calls)}</td><td>${covered(short(p.chars), p.measured, p.calls)}</td><td title="${p.timed ? num(p.ms) + ' ms' : 'Timing unavailable'}">${covered(span(p.ms), p.timed, p.calls)}</td><td>${covered(num(p.failed), p.outcomes, p.calls)}</td></tr>`).join('')}</tbody>`
     : empty('No run ended in this time. Collect older ones with <code>node run.mjs --collect</code> and the folder of the transcripts.')
+  const most = loads[0]?.tokens || 1
+  $('loads').innerHTML = loads.length ? head(['Brought in by', 'Context read', '', 'Tokens, with every later request']) + `<tbody>${loads.filter(l => l.share >= .001).map(l =>
+    `<tr><td>${safe(l.cause)}</td><td class="bar" title="${num(l.tokens)} tokens"><i style="width:${100 * l.tokens / most}%"></i></td><td><b>${num(100 * l.share, 1)}%</b></td><td>${short(l.tokens)}</td></tr>`).join('')}</tbody>` : empty('No run ended in this time.')
   $('byday').innerHTML = days.length ? head(['Day', 'Runs', 'Requests', 'Context read', 'Context at the start', 'Context at the end', 'Shift-left before the first edit']) + `<tbody>${days.map(d =>
     `<tr><td>${safe(d.day)}</td><td>${num(d.runs)}</td><td>${num(d.requests)}</td><td>${short(d.input)}</td><td>${short(d.first)}</td><td>${short(d.last)}</td><td>${d.edited ? `<b>${num(d.checked)}</b> of ${num(d.edited)}` : '—'}</td></tr>`).join('')}</tbody>`
     : empty('No run with 15 requests in this time.')

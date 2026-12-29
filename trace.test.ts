@@ -12,7 +12,7 @@ import { countWords, match } from "./text.ts";
 import { analyze } from "./graph.ts";
 import { comparisons, recordBenchmark } from "./metrics.ts";
 import { cells, ground, settle } from "./territory.ts";
-import { collect, merge, sessions, trail, transcripts } from "./sessions.ts";
+import { collect, loads, merge, sessions, trail, transcripts } from "./sessions.ts";
 
 const base = mkdtempSync(join(tmpdir(), "trace-test-"));
 process.env.TRACE_CACHE_DIR = base;
@@ -365,14 +365,16 @@ test("Claude Code: a subagent gets its hint in the checkout that its task names,
   const start = (type: string) => hook({hook_event_name: "SubagentStart", agent_id: "agent-" + ++started, agent_type: type});
   // The task is never rewritten: a changed call is reviewed a second time. The hint waits for the subagent's start.
   assert.deepEqual(hook(call), {});
-  assert.deepEqual(start("Explore"), {});
-  assert.match(start("general-purpose").hookSpecificOutput.additionalContext, /ledger\.ts/);
-  assert.deepEqual(start("general-purpose"), {});
+  // A subagent of another type leaves the hint where it is, and gets the reading rule alone.
+  const ruleOnly = (type: string) => assert.match(start(type).hookSpecificOutput.additionalContext, /^How to read here:[^\n]*$/);
+  ruleOnly("Explore");
+  assert.match(start("general-purpose").hookSpecificOutput.additionalContext, /^How to read here:[^\n]*\n\n[\s\S]*ledger\.ts/);
+  ruleOnly("general-purpose");
   // A call that was refused and made again leaves one hint, and a subagent that reads no code gets none.
   hook(call);
   hook(call);
-  assert.ok(start("general-purpose").hookSpecificOutput);
-  assert.deepEqual(start("general-purpose"), {});
+  assert.match(start("general-purpose").hookSpecificOutput.additionalContext, /ledger\.ts/);
+  ruleOnly("general-purpose");
   assert.deepEqual(hook({...call, tool_input: {...call.tool_input, subagent_type: "web-fetch"}}), {});
   assert.deepEqual(start("web-fetch"), {});
 
@@ -599,6 +601,12 @@ test("sessions: a request counts once however often it is written, copied or rea
   assert.deepEqual([run!.requests, run!.calls, run!.input, run!.cached, run!.output, run!.kind], [2, 2, 124, 100, 47, "helper"]);
   const search = phases.find(p => p.phase === "search")!;
   assert.deepEqual([search.calls, search.chars, search.ms], [1, 130, 2000]);
+  // The first request holds 112 tokens and is read twice; 130 characters came back before the second one, and nothing reads
+  // what the last request brought. The second request is smaller than 60% of the first, so here the context was cut.
+  assert.deepEqual(loads().map(l => [l.cause, l.tokens]), [["the first request: rules, tools and task", 112], ["what a cut left", 12], ["what the agent wrote", 0], ["output of search", 0]]);
+  writeFileSync(join(folder, "agent-a2.jsonl"), (start + use("r1", 3, 40, [bash("t1", "rg -n x src")]) + result("t1", 5, "x".repeat(240)) + use("r2", 9, 7, []) + use("r3", 12, 7, [])).replaceAll("a1", "a2").replaceAll(/"(r\d|t1)"/g, '"b$1"'));
+  collect(transcripts(folder));
+  assert.equal(loads().find(l => l.cause === "output of search")!.tokens, 200);
   assert.deepEqual(trail("a1").map(t => t.value), ["reserveBudget", "src/budget.ts", "src/plan.ts"]);
   const kept = readdirSync(directory("sessions")).map(name => readFileSync(join(directory("sessions"), name), "latin1")).join("");
   for (const secret of ["PRIVATE", "9f8e7d6c", "PASSWORD"]) assert.ok(!kept.includes(secret), secret);
