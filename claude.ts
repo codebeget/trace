@@ -19,8 +19,9 @@ import { digest, directory } from "./store.ts";
 // Subagents that read the web or settings. A list of source files tells them nothing.
 const NO_CODE = /^(?:claude-code-guide|web-fetch|statusline-setup)$/;
 
-// Said once to each agent. In 20 paired tasks on Opus 5.6 the runs that heard it cost 24% less (18% to 31%). They found
-// the same share of the code to change, give or take nine points. ENGINEERING.md has the test and its limits.
+// Said once to each agent. In 20 paired tasks on Opus 5.6 it lowered cost by 24% (18% to 31%), and the share of
+// the code found was the same, give or take nine points. There it stood in the system prompt, not in this hook, and the
+// tasks only located code. A change that is built and checked is not tested yet. ENGINEERING.md has the limits.
 const READING = "How to read here: each answer of a tool is paid for again by every later request. So put all looks that do not depend on each other into one message, as parallel calls, and take only the lines that you need.";
 
 type Event = {
@@ -104,7 +105,7 @@ function sweep(own: string) {
 // One file for each task, so a call that was refused and made again leaves one hint. A task without a hint leaves an
 // empty one, which says that a subagent is about to start.
 function hold(dir: string, type: string, task: string, context: string) {
-  writeFileSync(join(dir, "hint-" + digest(task).slice(0, 32) + ".json"), JSON.stringify({type, context}), {mode: 0o600});
+  writeFileSync(join(dir, "hint-" + digest(task).slice(0, 32) + ".json"), JSON.stringify({type: type && digest(type), context}), {mode: 0o600});
 }
 
 // A subagent starts about 30 ms after its task was seen, also when several start in one message, so exactly one hint
@@ -120,7 +121,7 @@ function take(dir: string, type: string) {
       if (!name.startsWith("hint-") || !name.endsWith(".json")) continue;
       const held = JSON.parse(readFileSync(file, "utf8"));
       // A call that names no type starts the default one.
-      if ((!held.type || held.type === type) && typeof held.context === "string") fresh.push({file, context: held.context});
+      if ((!held.type || held.type === digest(type)) && typeof held.context === "string") fresh.push({file, context: held.context});
     } catch { /* Another hook took it. */ }
   }
   if (fresh.length !== 1) return;

@@ -5,7 +5,8 @@ const source = /\.(?:[cm]?[jt]sx?|sql|css|html?|py|go|rs|java|kt|rb|cs|swift)$/i
 const skip = /(?:^|\/)(?:\.[^/]+|node_modules|coverage|__fixtures__|fixtures|build|dist|vendor|generated|backend\/data)(?:\/|$)|\.(?:min|generated|bundle)\.|(?:^|[./_-])(?:env|secrets?|credentials?|private[-_]?key|keystore|passwords?)(?:[./_-]|$)/i;
 // `awsCredentials.ts` is as much a credential file as `aws-credentials.ts`. `SecretInput.tsx` is a component.
 const camelSecret = /[a-z\d](?:Env|Secrets?|Credentials?|PrivateKey|Keystore|Passwords?)\.[\w.]+$/;
-export const eligible = (name: string) => source.test(name) && !skip.test(name) && !camelSecret.test(name);
+export const hidden = (name: string) => skip.test(name) || camelSecret.test(name);
+export const eligible = (name: string) => source.test(name) && !hidden(name);
 export const manifest = (name: string) => /(?:^|\/)package\.json$/.test(name) && !skip.test(name);
 // A workspace package: where it lives, and the file behind each path that it exports.
 export type Packages = Map<string, {dir: string; targets: Map<string, string>}>;

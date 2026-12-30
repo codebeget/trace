@@ -129,7 +129,7 @@ Link feedback compares content hashes only for paths observed at both endpoints.
 
 ## Claude Code sessions
 
-[`claude.ts`](claude.ts) keeps two kinds of small files in a private folder for each session, beside the caches and never in SQLite. A `hint-` file holds a hint for the moment between a subagent's task and its start, at most 1.5 seconds. A `turn-` file holds the Git root where a turn began, and for a prompt the size of the transcript at that moment, so the turn is closed in the right place and only its own requests are read.
+[`claude.ts`](claude.ts) keeps two kinds of small files in a private folder for each session, beside the caches and never in SQLite. A `hint-` file holds a hint for the moment between a subagent's task and its start, at most 1.5 seconds, with a digest of the type of the subagent. A `turn-` file holds the Git root where a turn began, and for a prompt the size of the transcript at that moment, so the turn is closed in the right place and only its own requests are read.
 
 Four limits are known. Claude Code gives a hook no id that joins a subagent's task to its start, so Trace relies on their order. When two hints wait at one start, it gives none. In auto mode two calls of one message are both reviewed before either subagent starts, so there parallel subagents get no hint. A subagent that works in the same tree as the prompt that started it overlaps with that prompt, and no edit is credited to either. Two subagents with the same task in one session count as one run. Two subagents that work in the same tree at the same time get no edit credited, as with any overlapping sessions.
 
@@ -138,6 +138,52 @@ Four limits are known. Claude Code gives a hook no id that joins a subagent's ta
 One read transaction covers the private session view, including every run with a request or a tool call. A model request contributes its input once, to its first linked call in the same run, ordered by time then call ID. The indexed lookup matters when an entire export lacks links. Treat an unmatched request in a run with unlinked calls as unattributed. With no missing links, keep the existing answer category.
 
 Aggregate tools separately by phase and retain groups from either side. A run with no model readings has no first or last token count. Missing tool measurements do not count as successful calls. The view reports the denominator for each partial measurement. The row limit affects the list, never the totals.
+
+## Which commit the work ended in
+
+[`work.ts`](work.ts) finds it. A transcript often does not say what was committed, because `git commit -q` prints nothing. Each working tree has a log of its own, `logs/HEAD`, with every commit and its second. When a call that can commit returns, Trace looks for commits in that log between the start and the end of the call. It asks the trees that the command names first, then the folder of the shell, then the trees that the run worked in before.
+
+Two tables hold the result. `marks` has the working tree of each request, what it wrote to the cache for an hour, and whether a wait lost the cache: more than five minutes passed, the context did not shrink, and less than half of it came from the cache. `commits` has the call that made each commit. They stand apart from the older tables, so an older version can write to the same store. Requests that it leaves without a mark get one the next time a newer version reads that transcript, and a row that it wrote keeps its id. Do not go back to an older version with the same store: it writes plain words again, and a request whose id has a form that the harness does not use can then count twice.
+
+A request is not given a commit in the store. [`finished`](sessions.ts) works it out for a page, so a later commit needs no change to old rows. Limits:
+
+- A commit is not linked when it was made in the background or by a script that the command does not show, when its call returned before it, or when its working tree is gone. A rebase gives new hashes, and only the old ones are linked.
+- A command that only names a commit in quotes, such as `rg "git commit"`, looks like one that commits. It gets a commit only when another run made one in the same tree while it ran.
+- When two runs commit in one tree in the same second, both calls can claim the commit. The one that is read first gets it.
+- Another conversation that reviewed the work has no commit. Its cost stands under the work that no commit followed.
+- Codex starts each command in the folder of the conversation and often keeps the real one in a stored script. Trace follows text that a script stored with `store` and brings back with `load`. Where it cannot, the tree is empty, which means not known. A folder that is computed is not seen, and then the tree can be the folder of the conversation. A transcript of Codex that grew is read again from its start, because a later command can need an earlier script.
+
+## What is kept of a run
+
+[`safe.ts`](safe.ts) decides it, in one place. A searched word, each part of a path and the name of a skill are stored as an HMAC: a digest that needs a key. The key is `own.key`, 32 random bytes that Trace makes at the first use in the private folder of the store. Nothing is dropped, so counts stay right and equal words have equal digests.
+
+| Value | What is kept |
+| --- | --- |
+| A searched word, a part of a path, a skill | A digest. A pattern longer than 300 characters, or one with a place for a secret such as `password=`, `Bearer` or a web address, gives one digest for all of it. |
+| The folder of a run, and the working tree of a request | Each part that exists on this computer when the run is read, and a digest for the others. |
+| Id, tool, model, effort, version | As the harness writes them. A value of another form is a digest. |
+| A commit and its tasks | The hash, and each `Task:` or `Part of:` in its message that looks like `T-12.3`. The repository holds both. The subject is read from Git when the page asks and is not stored. |
+| The path of a transcript | As it is, because the title is read beside it. It holds the name of the folder of the run. |
+
+A page turns a digest into a word when the word stands in a tracked file of the repository that the page serves. So a run can be read after its own checkout is gone, and a name that an agent looked for before it existed can be read once it exists. Reading the words of a repository with 33 MB of text takes about four seconds. The server does it for the first sessions request, and again when five minutes have passed.
+
+The limits:
+
+- Whoever holds both the store and its key can test guesses. Copy the database without the key when others may see it.
+- A secret that is an ordinary word of the repository can be read on the page when a run searched for it with no sign beside it. So can a secret that is committed there. Files that hide by their name, such as `.env` and `credentials.ts`, teach the page nothing.
+- A tool that is called by a wrong name of plain letters is kept with that name. The names of folders that exist are kept.
+- Without the key the digests cannot be read again. Trace makes a key only for a store that holds no digest. When `own.key` is missing beside digests, or is not 32 bytes long, Trace refuses to record and to show the runs. The agents work on, because a hook hides the fault from them. The Sessions and Territory pages and `--collect` say it. Put the key back from a copy, or rename the folder of the store to start a new one.
+- A copy of another store that comes without its key is added, and `--collect` names it. Its words stay digests until it is collected again with the key beside it. A key that is not 32 bytes long is refused, and nothing is added.
+- The title of a helper is not stored. The page shows the words of it that the repository has.
+- This is about runs. The index of a repository, the layout of its map, the `turn-` files and the hints hold words and paths of the project itself. Benchmark labels are kept as they were typed.
+
+What stays readable on the disk without a key:
+
+- In `sessions.sqlite`: the paths of transcripts, the folders that exist, ids, the hashes and tasks of commits, the names of models, tool names of plain letters, times and sizes.
+- In the private folder of each repository: the index with its paths, symbols and words, `runs.sqlite` with its labels, and the `bench-answers.jsonl` that a benchmark writes, with task ids, commits, changed paths and the answers.
+- In the private folder of each session: the hint and turn files.
+
+A store that began with an older version holds plain words. The pages show them only by the same rule, and only the folder of a run is sealed in place, when its transcript is read again. The folders, ids, models and efforts of other such rows are shown as they stand. To clean a store, set `TRACE_CACHE_DIR` to a new folder and collect a copy of the old database there, with its key beside it if it has one. Every row that comes in is sealed, also for runs whose transcripts are gone. Check the new store, then delete the old one with its `-wal` and `-shm` files yourself, and every copy.
 
 ## Storage and recovery
 

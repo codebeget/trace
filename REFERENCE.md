@@ -4,6 +4,8 @@
 
 ## Command line
 
+The commands here are for a copy of Trace in the folder `trace/` of a project. In a clone of Trace itself, write `node run.mjs`.
+
 `node trace/run.mjs <repo> <operation>` accepts a directory inside a Git working tree. File queries use root-relative paths. For `--uses`, Git searches from the supplied directory. Pass the repository root for a project-wide search. The [CLI](cli.ts) accepts one operation per invocation.
 
 | Operation | Result |
@@ -194,18 +196,24 @@ Trace can show sessions collected by local hooks or imported from another databa
 
 ```sh
 node trace/run.mjs --collect ~/.claude/projects/<project>
+node trace/run.mjs --collect ~/.codex/sessions/<year>/<month>/<day>
 ```
 
-On the Sessions page, "What the context was read for" charges each request to the first thing that the model then did. "What filled the context" charges each token to what brought it in, once for every later request that read it again. Use the second table to choose what to make smaller.
+No hook records a Codex run here. Repeat the second line to add what is new.
 
-To add the runs of another computer, copy its database whole and collect the copy. A later copy adds only what is new.
+"What each commit took" on the Sessions page shows the cost, the requests and the searches for each commit, newest first. A request counts once: for the next commit of its prompt, for the last one when it is the closing answer, else for the next commit of the run. The work of a helper without a commit counts for the next commit of its conversation. The last row holds the work that no commit followed, such as a review. "On a branch" looks for the commit, or a later one with the same subject, on the branches of its repository. "None yet" is not a failure. Cost is the list price in [`work.ts`](work.ts), without discounts, and a model that is not there has no cost. [`finished`](sessions.ts) returns the same numbers to a script. [How a commit is found](ARCHITECTURE.md#which-commit-the-work-ended-in) lists what is missed.
+
+On the Sessions page, "What the context was read for" charges each request to the first thing that the model then did. "What filled the context" charges each token to what brought it in, once for every later request that read it again. An answer of a tool without a request link has no known place in the context, so it is counted once in a row of its own, which is a lower limit. Use the second table to choose what to make smaller.
+
+To add the runs of another computer, copy its database whole and collect the copy. A later copy adds only what is new. Put the key of the other store beside the copy, under the same name. Without it the counts are right and its words stay digests. Treat the key as a secret. If `own.key` itself is lost or damaged, recording stops, and the Sessions page and `--collect` say how to start again.
 
 ```sh
 sqlite3 sessions.sqlite ".backup there.sqlite"   # there
+cp own.key there.key                             # there, to read its words here
 node trace/run.mjs --collect there.sqlite        # here
 ```
 
-`/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A web address is left out up to the next space, quote or bar, and so is a searched name or a path with a known kind of key. Any other password in a command or a search can still be kept if it reads like a name or a path, so protect the file. The title of a helper is read from its transcript folder when the page asks and is not stored.
+`/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes and times, and the paths, searched names and skills as [digests](ARCHITECTURE.md#what-is-kept-of-a-run). It holds no prompt, answer, command or tool output. A page shows the words that the repository it serves has, and `#` with sixteen characters for the others. The title of a helper is read from its transcript folder when the page asks and is not stored.
 
 A phase without model requests can still show tools. **Unattributed** means the run has missing request links, so the input cannot reliably be assigned. It stays in the totals. The phase table labels partial coverage. A dash means the measurement is unavailable. Summed tool times can overlap. They are not elapsed session time.
 

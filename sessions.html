@@ -48,6 +48,7 @@ button.run{border:0;padding:0;text-align:left;text-decoration:underline;text-dec
 .bar{width:34%;min-width:180px}
 .bar i{display:block;height:10px;margin-top:5px;border-radius:0 4px 4px 0;background:var(--accent)}
 td:first-child small{overflow-wrap:anywhere}
+tbody.more{display:none}
 .trail{text-align:left!important;white-space:normal!important;max-width:none!important}
 .trail ol{margin:0;padding:0 0 0 26px;max-height:340px;overflow:auto}
 .trail li{padding:2px 0;overflow-wrap:anywhere}
@@ -79,6 +80,11 @@ td:first-child small{overflow-wrap:anywhere}
       <label>in <select id="under"><option value="">every folder</option></select></label>
     </div>
     <dl id="tiles"></dl>
+  </section>
+  <section aria-labelledby="t6">
+    <h2 id="t6">What each commit took</h2>
+    <p class="lede">Every request counts once, for the next commit of its run. The closing answer counts for the commit before it. Helpers without a commit count for the conversation that started them. Cost is the list price of the tokens, not a bill. A commit is on a branch when a branch has it, or a later one with the same subject.</p>
+    <div class="scroll"><table id="commits"></table></div>
   </section>
   <section aria-labelledby="t2">
     <h2 id="t2">What the context was read for</h2>
@@ -112,7 +118,22 @@ const when = at => new Date(at).toLocaleString('en-GB', {day: 'numeric', month: 
 const head = names => `<thead><tr>${names.map(n => `<th>${n}</th>`).join('')}</tr></thead>`
 const empty = text => `<caption class="empty">${text}</caption>`
 
-function show({runs, total, phases, loads, days, homes}) {
+const usd = n => '$' + num(n, 2)
+const costs = s => `<td><b>${s.requests > s.unpriced ? usd(s.cost) : '—'}</b>${s.unpriced ? `<small>${num(s.unpriced)} requests have no known price</small>` : ''}</td><td>${num(s.requests)}</td><td>${num(s.searches)}</td><td>${num(s.lost)}</td>`
+function commits({steps, rest}) {
+  const row = s => `<tr><td>${s.commits.map(c => `${safe(c.subject ?? 'Git no longer has this commit')}<small>${safe(c.id.slice(0, 9))}${c.tasks ? ' · ' + safe(c.tasks) : ''} · ${safe(c.tree.split('/').pop())}</small>`).join('')}</td><td>${s.commits.map(c => `${c.branch ? safe(c.branch) : 'none yet'}<small>${c.copy ? 'as ' + safe(c.copy.slice(0, 9)) : '&nbsp;'}</small>`).join('')}</td><td>${when(s.at)}</td>${costs(s)}</tr>`
+  const first = 30, more = steps.length - first
+  $('commits').innerHTML = steps.length || rest.requests ? head(['Commit', 'On a branch', 'Made', 'Cost', 'Requests', 'Searches', 'Cache lost after a wait']) + `<tbody>${steps.slice(0, first).map(row).join('')}</tbody>`
+    + (more > 0 ? `<tbody class="more">${steps.slice(first).map(row).join('')}</tbody>` : '')
+    + `<tfoot>${more > 0 ? `<tr><td colspan="7"><button class="run">Show ${num(more)} older</button></td></tr>` : ''}<tr><td>Work that no commit followed<small>Reviews, questions, and work that is still going on</small></td><td></td><td></td>${costs(rest)}</tr></tfoot>` : empty('No commit in this time.')
+}
+$('commits').addEventListener('click', event => {
+  const button = event.target.closest('button')
+  if (button) { $('commits').querySelector('.more').classList.remove('more'); button.closest('tr').remove() }
+})
+
+function show({runs, total, phases, loads, days, homes, finished}) {
+  commits(finished)
   for (const home of homes) if (![...$('under').options].some(o => o.value === home)) $('under').add(new Option(home, home))
   const tile = (name, value, note) => `<div><dt>${name}</dt><dd>${value}</dd><p>${note}</p></div>`
   $('tiles').innerHTML = total.runs ? [
@@ -134,8 +155,8 @@ function show({runs, total, phases, loads, days, homes}) {
     `<tr><td>${safe(d.day)}</td><td>${num(d.runs)}</td><td>${num(d.requests)}</td><td>${short(d.input)}</td><td>${short(d.first)}</td><td>${short(d.last)}</td><td>${d.edited ? `<b>${num(d.checked)}</b> of ${num(d.edited)}` : '—'}</td></tr>`).join('')}</tbody>`
     : empty('No run with 15 requests in this time.')
   $('shown').textContent = runs.length < total.runs ? `The newest ${num(runs.length)} of ${num(total.runs)}. Choose one to see what it opened and searched for.` : 'Choose one to see what it opened and searched for.'
-  $('runs').innerHTML = runs.length ? head(['Run', 'Started', 'Lasted', 'Requests', 'Tool calls', 'Context read', 'From the cache', 'Context, first → last', 'Output']) + `<tbody>${runs.map(r =>
-    `<tr><td><button class="run" data-run="${safe(r.id)}" aria-expanded="false">${safe(r.title || (r.kind === 'helper' ? 'Helper ' : 'Conversation ') + r.id.slice(0, 8))}</button><small>${safe((r.model ?? '').replace('claude-', ''))}${r.effort ? ' · ' + safe(r.effort) : ''} · ${safe(r.project.split('/').pop())}</small></td><td>${when(r.started)}</td><td>${span(r.ended - r.started)}</td><td>${num(r.requests)}</td><td>${num(r.calls)}</td><td>${short(r.input)}</td><td>${share(r.cached, r.input)}</td><td>${short(r.first)} → ${short(r.last)}</td><td>${short(r.output)}</td></tr>`).join('')}</tbody>`
+  $('runs').innerHTML = runs.length ? head(['Run', 'Started', 'Lasted', 'Ended in', 'Requests', 'Tool calls', 'Context read', 'From the cache', 'Context, first → last', 'Output']) + `<tbody>${runs.map(r =>
+    `<tr><td><button class="run" data-run="${safe(r.id)}" aria-expanded="false">${safe(r.title || (r.kind === 'helper' ? 'Helper ' : 'Conversation ') + r.id.slice(0, 8))}</button><small>${safe((r.model ?? '').replace('claude-', ''))}${r.effort ? ' · ' + safe(r.effort) : ''} · ${safe(r.project.split('/').pop())}</small></td><td>${when(r.started)}</td><td>${span(r.ended - r.started)}</td><td>${!r.commits ? 'not known' : r.commits.length ? safe(r.commits.at(-1).slice(0, 9)) + (r.commits.length > 1 ? `<small>and ${num(r.commits.length - 1)} before</small>` : '') : 'no commit'}</td><td>${num(r.requests)}</td><td>${num(r.calls)}</td><td>${short(r.input)}</td><td>${share(r.cached, r.input)}</td><td>${short(r.first)} → ${short(r.last)}</td><td>${short(r.output)}</td></tr>`).join('')}</tbody>`
     : empty('No run in this time.')
   $('updated').textContent = 'Local records · ' + new Date().toLocaleTimeString('en-GB')
 }
@@ -149,7 +170,7 @@ $('runs').addEventListener('click', async event => {
   const answer = await fetch('/api/trail?run=' + encodeURIComponent(button.dataset.run), {cache: 'no-store'}).catch(() => undefined)
   if (button.getAttribute('aria-expanded') !== 'true' || row.nextElementSibling?.querySelector('.trail')) return
   const steps = answer?.ok ? await answer.json() : undefined, max = 400
-  row.insertAdjacentHTML('afterend', `<tr><td class="trail" colspan="9">${!steps ? 'The steps could not be read.' : steps.length ? `<ol>${steps.slice(0, max).map(s =>
+  row.insertAdjacentHTML('afterend', `<tr><td class="trail" colspan="10">${!steps ? 'The steps could not be read.' : steps.length ? `<ol>${steps.slice(0, max).map(s =>
     `<li>${safe(s.phase)} · ${s.kind === 'name' ? 'looked for <b>' + safe(s.value) + '</b>' : s.kind === 'skill' ? 'ran the skill <b>' + safe(s.value) + '</b>' : safe(s.value)}</li>`).join('')}</ol>${steps.length > max ? `<small>The first ${max} of ${num(steps.length)} steps.</small>` : ''}` : 'This run opened no file and searched for no name.'}</td></tr>`)
 })
 
@@ -157,8 +178,8 @@ let asked = 0
 function load() {
   const mine = ++asked
   $('updated').textContent = 'Reading local records…'
-  fetch(`/api/sessions?days=${$('days').value}&kind=${$('kind').value}&under=${encodeURIComponent($('under').value)}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject())
-    .then(data => { if (mine === asked) show(data) }).catch(() => { if (mine === asked) $('updated').textContent = 'The records could not be read.' })
+  fetch(`/api/sessions?days=${$('days').value}&kind=${$('kind').value}&under=${encodeURIComponent($('under').value)}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : r.json().then(({error}) => Promise.reject(error)))
+    .then(data => { if (mine === asked) show(data) }).catch(error => { if (mine === asked) $('updated').textContent = typeof error === 'string' ? error : 'The records could not be read.' })
 }
 // The choices stand in the address, so a view can be kept or opened again.
 const picks = ['kind', 'days', 'under']

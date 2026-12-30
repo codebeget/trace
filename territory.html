@@ -42,6 +42,7 @@ canvas{display:block;width:100%}
 #list li.on{background:var(--soft)}
 #list small{display:block;color:var(--sub)}
 @media(max-width:1000px){.cols{grid-template-columns:1fr;gap:26px}.scale{margin-left:0}}
+@media(max-width:670px){header{flex-wrap:wrap;gap:8px 12px;padding:12px 0}header nav{order:1;width:100%}header nav a{padding:6px 8px;font-size:13px}}
 </style>
 <header>
   <b>Trace</b>
@@ -176,10 +177,10 @@ $('list').addEventListener('pointerleave', () => pick(undefined))
 $('layer').addEventListener('change', () => { list(); draw() })
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => view && draw())
 new ResizeObserver(() => view && draw()).observe($('ground'))
-const load = () => fetch('/api/territory?days=' + $('days').value, {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject()).then(found => {
+const load = () => fetch('/api/territory?days=' + $('days').value, {cache: 'no-store'}).then(r => r.ok ? r.json() : r.json().then(({error}) => Promise.reject(error))).then(found => {
   data = found; $('title').textContent = `The territory of ${data.name}`; place(); list(); draw()
   $('updated').textContent = `${num(data.files.length)} files · ${new Date().toLocaleTimeString('en-GB')}`
-}).catch(() => { $('updated').textContent = 'The records could not be read.' })
+}).catch(error => { $('updated').textContent = typeof error === 'string' ? error : 'The records could not be read.' })
 $('days').addEventListener('change', load)
 load()
 </script>

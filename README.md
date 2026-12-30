@@ -8,30 +8,32 @@ Trace helps coding agents find the code they need in a Git working tree. It conn
 
 Use Node.js 26 or later and Git. The library runs directly from this folder. It has no package dependencies.
 
-1. If you are moving Trace to another project, copy this directory to `trace/` at its Git root. Keep the folder name for the examples below.
-2. From the Git root, run the same lookup twice.
+1. Clone this repository and open a terminal in its root. The commands on this page run from there.
+2. Run the same lookup twice.
 
    ```sh
-   node trace/run.mjs . --symbol recordUsage
-   node trace/run.mjs . --symbol recordUsage
+   node run.mjs . --symbol recordUsage
+   node run.mjs . --symbol recordUsage
    ```
 
-   Look for the definition in `trace/index.ts`, a caller in `trace/codex.ts`, and a test in `trace/trace.test.ts`. On an unchanged tree, the second run should report `0 indexed` and reuse the file analyses.
+   Look for the definition in `index.ts`, a caller in `codex.ts`, and a test in `trace.test.ts`. On an unchanged tree, the second run should report `0 indexed` and reuse the file analyses.
 
 3. Preview what the agent would receive for a question about the same code.
 
    ```sh
-   node trace/run.mjs . --context "How do recordUsage() and endTurn() handle the same turn?"
+   node run.mjs . --context "How do recordUsage() and endTurn() handle the same turn?"
    ```
 
    Open the suggested locations before you edit. Trace never executes suggested commands. Omit `--context` to inspect ranked matches if the preview is empty.
 
+To use Trace in another project, copy this directory to `trace/` at its Git root and write `node trace/run.mjs` in place of `node run.mjs`. To leave that project as it is, stay here and give its path in place of the dot.
+
 ## Review the impact of an edit
 
 ```sh
-node trace/run.mjs . --changes
-node trace/run.mjs . --context "Audit direct test coverage"
-node --test trace/trace.test.ts
+node run.mjs . --changes
+node run.mjs . --context "Audit direct test coverage"
+node --test
 ```
 
 `--changes` shows working changes and nearby code. The audit lists modules that tests do not import directly. A test can still reach those modules through another file. Run the affected project's checks as well.
@@ -101,7 +103,7 @@ Review [what can reach the model](ARCHITECTURE.md#what-leaves-the-process) befor
 3. Ask Codex how `recordUsage()` and `endTurn()` handle the same turn. After the turn ends, inspect the latest prompt record.
 
    ```sh
-   node trace/run.mjs . --stats --json
+   node run.mjs . --stats --json
    ```
 
    Look for `source: "codex"` and compare `requests` with `measured`. The normal hooks leave the agent's tools and skills available. The optional `--source-only` launcher changes that environment.
@@ -114,7 +116,7 @@ The [Claude Code adapter](claude.ts) needs no change to a prompt or an agent def
 2. Ask a question about the code. Then inspect the newest record.
 
    ```sh
-   node trace/run.mjs . --stats --json
+   node run.mjs . --stats --json
    ```
 
    Look for `source: "claude"`, and compare `requests` with `measured`.
@@ -131,9 +133,9 @@ Claude Code reports token use to no hook, and its transcript format is internal.
 ## See the map and the measurements
 
 ```sh
-node trace/run.mjs . --dashboard
+node run.mjs . --dashboard
 ```
 
 Open [the map](http://127.0.0.1:8766/map). It shows each stage of the scan in numbers, the packages with the links between them, and any file as the index holds it. [Runs](http://127.0.0.1:8766/) lists every query. [With and without](http://127.0.0.1:8766/compare) lists each task that [`bench.ts`](bench.ts) ran both ways. If the port is busy, add `--port 8876`. Stop a server you started with Ctrl+C.
 
-The dashboard reads local records. To measure savings, [compare equivalent tasks](ENGINEERING.md#how-to-evaluate-a-change). A single run cannot tell you how long the task would have taken without Trace.
+The dashboard reads local records. The names and paths of runs are stored as digests, and the page shows the words that this repository has. [What is kept of a run](ARCHITECTURE.md#what-is-kept-of-a-run) lists the limits: whoever has the store and its key can test guesses, and the index of a repository holds words of its source. To measure savings, [compare equivalent tasks](ENGINEERING.md#how-to-evaluate-a-change). A single run cannot tell you how long the task would have taken without Trace.

@@ -56,7 +56,11 @@ try {
     if (!root || Object.keys(v).length > 1) throw Error(usage);
     const {collect, merge, transcripts} = await import("./sessions.ts");
     const given = [root, ...task], copies = given.filter(path => path.endsWith(".sqlite"));
-    for (const copy of copies) { const {runs, added} = merge(copy); console.log(`${runs} runs of another computer, ${added} of them new`); }
+    for (const copy of copies) {
+      const {runs, added, unread} = merge(copy);
+      console.log(`${runs} runs of another computer, ${added} of them new`);
+      if (unread) console.log(`No key lies beside ${copy}. Unless it was brought before, the words of this store stay digests: put it there as ${copy.replace(/\.sqlite$/, ".key")} and collect again`);
+    }
     const files = given.filter(path => !copies.includes(path)).flatMap(transcripts);
     console.log(`${collect(files)} request lines read from ${files.length} transcripts`);
   }
