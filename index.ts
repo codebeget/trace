@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { join, posix } from "node:path";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { past, type PastChange } from "./history.ts";
 import { predict } from "./predict.ts";
 import { testSelector, type CheckRequest } from "./decision.ts";
@@ -230,6 +230,13 @@ function scan(root: string, dir: string, mode: string, metrics: Metrics, tally?:
 function head(root: string) {
   try { return git(root, "rev-parse", "--verify", "--quiet", "HEAD").trim(); }
   catch (e) { if ((e as {status?: number}).status === 1) return ""; throw e; }
+}
+
+/** A folder that only holds other checkouts: no commit of its own, and a repository directly inside. Its files are no
+ * project, and Git walks all of them before it lists the first. */
+export function holdsCheckouts(repo: string) {
+  const root = top(repo);
+  return readdirSync(root).some(name => name !== ".git" && existsSync(join(root, name, ".git"))) && !head(root);
 }
 
 type Span = {line: number; end: number};

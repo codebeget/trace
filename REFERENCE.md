@@ -170,6 +170,8 @@ The adapter includes the agent ID in the session key. A missing turn identity pe
 | `SubagentStop` | 20 s | Reads the subagent's transcript for token use and closes its turn. |
 | `Stop`, `Interrupt` | 20 s, 5 s | Reads the requests of the prompt from the transcript and closes the turn. |
 
+A folder with no commit of its own and another checkout directly inside gets no file hint. It holds projects and is none.
+
 A query takes `mentions` beside `prompt`: more of the request, read only for the files that it names. The adapter passes the task of a brief as `prompt` and the whole brief as `mentions`.
 
 ## Local analytics
@@ -203,7 +205,7 @@ sqlite3 sessions.sqlite ".backup there.sqlite"   # there
 node trace/run.mjs --collect there.sqlite        # here
 ```
 
-`/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A searched name that looks like a key is left out. The title of a helper is read from its transcript folder when the page asks and is not stored.
+`/sessions` then shows what the context was read for, the runs day by day, and each run with the files that it opened and the names that it searched for. The choice of a folder tells the runs of two computers apart. The database is `sessions.sqlite` in the private cache directory, with one row for each run, model request and tool call. A request has its own id, so a copied or resumed session does not count twice. It holds sizes, times, paths, searched names and the names of skills. It holds no prompt, answer, command or tool output. A web address is left out up to the next space, quote or bar, and so is a searched name or a path with a known kind of key. Any other password in a command or a search can still be kept if it reads like a name or a path, so protect the file. The title of a helper is read from its transcript folder when the page asks and is not stored.
 
 A phase without model requests can still show tools. **Unattributed** means the run has missing request links, so the input cannot reliably be assigned. It stays in the totals. The phase table labels partial coverage. A dash means the measurement is unavailable. Summed tool times can overlap. They are not elapsed session time.
 
