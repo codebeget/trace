@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { finder } from "./safe.ts";
 import { directory } from "./store.ts";
 
 /** What was changed and what was read, for each file. `heat` counts a change half as much after each 60 later commits; `recent` counts those 60.
@@ -41,8 +42,10 @@ function readings(here: Set<string>, since: number) {
     const rows = db.prepare(`SELECT c.run, t.value, sum(c.chars*1.0/(SELECT count(*) FROM trails o WHERE o.call=c.id AND o.kind='path')) chars
       FROM calls c JOIN trails t ON t.call=c.id WHERE t.kind='path' AND c.phase IN ('read','search') AND c.at>=? AND c.chars>0 GROUP BY c.run,t.value`)
       .all(since) as {run: string; value: string; chars: number}[];
+    // /anywhere/copy-3/src/a.ts is src/a.ts, when no longer end of it is a file here.
+    const locate = finder(directory("sessions"), here);
     for (const list of Map.groupBy(rows, row => row.run).values()) {
-      const found = list.map(row => ({path: locate(row.value, here), deep: row.value.includes("/"), chars: row.chars}));
+      const found = list.map(row => ({path: locate(row.value), deep: row.value.includes("/"), chars: row.chars}));
       const deep = found.filter(row => row.deep);
       if (!deep.length || deep.filter(row => row.path).length * 2 < deep.length) continue;
       const mine = new Map<string, number>();
@@ -54,11 +57,6 @@ function readings(here: Set<string>, since: number) {
     }
   } finally { db.close(); }
   return sums;
-}
-
-// The longest end of the path that is a file here: /anywhere/copy-3/src/a.ts is src/a.ts.
-function locate(value: string, here: Set<string>) {
-  for (let path = value.replace(/^\.?\//, ""); path; path = path.includes("/") ? path.slice(path.indexOf("/") + 1) : "") if (here.has(path)) return path;
 }
 
 /** The cells of the map in order, each with its file or empty. A file keeps its cell, so that a person can learn the map. */

@@ -130,7 +130,8 @@ Limits: one repository, one model, and tasks that end when the place is found, a
 | Decision | Engineering reason | Cost or limit |
 | --- | --- | --- |
 | Run TypeScript directly on Node.js 26 | The CLI, hooks, and library share one implementation. Node provides SQLite and hashing. The installed Git executable handles repository queries. | Each hook starts Node. Synchronous scans block the caller until they finish. |
-| Hash eligible bytes on each scan | A same-size edit can change behavior. Path and digest together also distinguish renames. | Warm scans still read the working tree. The main saving is reused analysis. |
+| Know a file by the hash of its bytes | A same-size edit can change behavior. Path and digest together also distinguish renames. | Every scan checks the size, both change times and the inode of each file. It opens a file only when one of them changed, or when the file changed less than two seconds before the scan. |
+| Keep the words of a run as digests with a key | No rule about the look of a word tells a password from a name. [`safe.ts`](safe.ts) seals all of them, and a page reads those that its repository has. | A query on the database itself sees digests. A word that the repository never had stays closed. |
 | Cache file facts and rebuild links | Adding `src/rates/index.ts` can resolve an unchanged import of `./rates`. | Edge resolution repeats on every query. |
 | Use local lexical analysis and Git history | The library works before project dependencies are installed. Uncommitted work is visible immediately. | Dynamic imports and aliases can escape detection. Commit vocabulary can become stale. |
 | Require a unique match for named functions | A common name such as `render()` can identify several unrelated modules. | Ambiguous names fall back to text ranking. Weak evidence produces no hint. |
@@ -139,6 +140,12 @@ Limits: one repository, one model, and tasks that end when the place is found, a
 | Separate the disposable index from SQLite | Index corruption can be repaired by rescanning. Measurements survive a rebuild. | Temporary storage can disappear. Concurrent writers can replace each other's index snapshots. |
 
 The [test suite](trace.test.ts) exercises same-size edits, renames, deleted providers, overlapping turns, duplicate usage events, excerpt fallback, and impossible timing totals. These checks protect the conditions behind the performance claim.
+
+Two rules came before this one, and a review with made-up secrets broke both. A list of known signs of a key missed the next kind. A rule about the shape of a word kept 20% of random strings of 16 small letters and any password that is a word, and it lost names such as `x86_64` and `BTreeMap`.
+
+Keeping a word only when the repository of the run has it was tested too. Of 349 real runs, 61 worked in a repository that still had files when they were read. The rest had their folder removed, or worked in a folder that tracks nothing. A search of the repository for 200 words took 0.6 seconds, in a hook that runs at each end of a turn.
+
+So the words are sealed when they are written and opened when they are read. In 60 real transcripts with 14,524 searched words, one checkout could open 89% of the words and 78% of the different ones. The others belong to other projects or to nothing. Of 7,399 paths the name of the file could be opened in 64%. The map of what runs read found 921 files, and 880 with plain paths.
 
 ## How to evaluate a change
 
