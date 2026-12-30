@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { collect, lines } from "./sessions.ts";
-import { closeTurn, top, trace, type TurnId, type Usage } from "./index.ts";
+import { closeTurn, holdsCheckouts, top, trace, type TurnId, type Usage } from "./index.ts";
 import { digest, directory } from "./store.ts";
 
 // Subagents that read the web or settings. A list of source files tells them nothing.
@@ -199,7 +199,7 @@ function run(event: Event) {
     // The harness also submits its own notices as prompts: a helper's report, a finished command. They ask nothing
     // about the code, and the turn still counts.
     const notice = /^\s*<[a-z][\w-]*[\s>]/.test(prompt);
-    const {context} = notice ? {context: ""} : trace(cwd, {prompt: prompt.slice(0, 8192), limit: 6}, turn ? {source, turn} : {source: "library"});
+    const {context} = notice || holdsCheckouts(cwd) ? {context: ""} : trace(cwd, {prompt: prompt.slice(0, 8192), limit: 6}, turn ? {source, turn} : {source: "library"});
     if (turn) {
       let from = 0;
       try { from = statSync(event.transcript_path ?? "").size; } catch { /* No transcript yet: read all of it at the end. */ }
@@ -214,7 +214,7 @@ function run(event: Event) {
     const {prompt, subagent_type: type} = event.tool_input ?? {};
     if (typeof prompt !== "string" || !prompt.trim() || (typeof type === "string" && NO_CODE.test(type))) return;
     const root = workTree(prompt, cwd), turn = agentTurn(id, prompt), dir = session(id);
-    const {context} = trace(root, {prompt: taskOf(prompt).slice(0, 8192), mentions: prompt.slice(0, 16384), limit: 6}, {source, turn});
+    const {context} = holdsCheckouts(root) ? {context: ""} : trace(root, {prompt: taskOf(prompt).slice(0, 8192), mentions: prompt.slice(0, 16384), limit: 6}, {source, turn});
     begin(dir, turn, {root: top(root)});
     hold(dir, typeof type === "string" ? type : "", prompt, context);
   }

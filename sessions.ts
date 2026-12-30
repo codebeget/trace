@@ -61,19 +61,28 @@ export function phaseOf(tool: string, input: Input) {
 }
 
 // A name in source code. What looks like a key, with many digits, or is long, is not kept.
-const NAME = /[A-Za-z_][A-Za-z_\d]{2,39}/g, FILE = /(?:[\w@.~-]*\/)*[\w@.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|sql|css|html|json|ya?ml|toml|sh|md|csv|txt)\b/g;
+const NAME = /(?<![A-Za-z_\d])[A-Za-z_][A-Za-z_\d]{2,39}(?![A-Za-z_\d])/g, FILE = /(?:[\w@.~-]*\/)*[\w@.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|sql|css|html|json|ya?ml|toml|sh|md|csv|txt)\b/g;
+// A web address, also one written as a search pattern, or `user:password@host` without a scheme. It goes up to a space, a
+// quote or a bar: a key can stand in its path or query too.
+const HOST = String.raw`(?:localhost|(?:\d+\.){3}\d+|(?:[\w-]+\.)+[a-z]{2,})(?![\w.-])`;
+const ADDRESS = new RegExp(String.raw`(?:[^\s"'|:]{0,32}:(?:\\?\/){2}|[^\s"'|\/:]{1,64}:(?:[^\s"'|\/@]{1,256}@|[^\s"'|@]{1,256}@(?=${HOST})))[^\s"'|]*`, "gi");
+// A quote or a bar inside the login of an address. What follows it can be the password, so nothing of that call is kept.
+const CUT = /:(?:(?:\\?\/){2}[^\s"'|@]{0,256}["'|]\S{0,256}|[^\s"'|\/@]{1,256}["'][^\s|@]{0,256})@\w/;
+// Keys that say what they are. The bare prefix is a name that code searches for, and so is a longer one in plain words.
+const KEY = /(?<![A-Za-z\d])(?:(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|[sr]k[-_](?:live|test|ant|proj)[-_]|whsec_|A[KS]IA|AIza|eyJ)(?:[A-Za-z\d]{16}|(?=[\w-]{0,40}\d)[\w-]{16})|hf_[A-Za-z\d]{34}|npm_(?=[A-Za-z]{0,40}\d)[A-Za-z\d]{30})/;
 const names = (pattern: string) => pattern.split(/[^\w]*[|\s()[\]{}.*+?^$\\"'`:;,=<>/]+/)
   .filter(part => !/-/.test(part)).flatMap(part => part.match(NAME) ?? []).filter(name => (name.match(/\d/g)?.length ?? 0) < 4);
 function trailOf(tool: string, input: Input, cwd: string) {
   const near = (path: string) => cwd && path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path.replace(homedir(), "~");
-  const command = text(input.command), found: ["name" | "path" | "skill", string][] = [];
+  const plain = (value: unknown) => CUT.test(text(value)) ? "" : text(value).replace(ADDRESS, "-");
+  const command = plain(input.command), found: ["name" | "path" | "skill", string][] = [];
   if (tool === "Skill" && /^[\w:-]{1,80}$/.test(text(input.skill))) found.push(["skill", text(input.skill)]);
-  if (tool === "Grep") found.push(...names(text(input.pattern)).map(n => ["name", n] as ["name", string]));
+  if (tool === "Grep") found.push(...names(plain(input.pattern)).map(n => ["name", n] as ["name", string]));
   for (const [, pattern] of tool === "Bash" ? command.matchAll(/\b(?:grep|rg)\b(?:\s+-{1,2}[\w=-]+)*\s+("[^"\n]{1,300}"|'[^'\n]{1,300}'|[^\s"'|;&]{1,200})/g) : [])
     found.push(...names(pattern!.replace(/^["']|["']$/g, "")).map(n => ["name", n] as ["name", string]));
   // A script that is written in the command names files of its own. Only its first line is read.
   for (const path of [text(input.file_path), ...(tool === "Bash" ? command.split("<<")[0]!.slice(0, 4000).match(FILE) ?? [] : [])]) if (path) found.push(["path", near(path)]);
-  return [...new Map(found.map(f => [f.join(), f])).values()].slice(0, 24);
+  return [...new Map(found.filter(([, value]) => !KEY.test(value)).map(f => [f.join(), f])).values()].slice(0, 24);
 }
 
 function open() {

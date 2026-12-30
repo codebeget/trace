@@ -573,6 +573,27 @@ test("review of 23 December 2026: the checkout of a brief, turns of parallel sub
   assert.equal(stats(start).length, 0);
 });
 
+test("Claude Code: a folder that only holds other checkouts is not scanned, and a new project is", () => {
+  const holder = setup(), fresh = setup();
+  for (const {put} of [holder, fresh]) put("ledger.ts", "export function reconcileLedger(){}");
+  execFileSync("git", ["init", "-q", join(holder.repo, "app")]);
+  let session = 0;
+  const ask = (cwd: string) => {
+    session++;
+    const hook = (event: object) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname,"run.mjs"), "--hook", "claude"], {encoding: "utf8", input: JSON.stringify({session_id: "s" + session, cwd, ...event})}));
+    hook({hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {prompt: "reconcile ledger"}});
+    return [hook({hook_event_name: "SubagentStart", agent_id: "a", agent_type: "general-purpose"}), hook({hook_event_name: "UserPromptSubmit", prompt_id: "p", prompt: "reconcile ledger"})]
+      .map(answer => answer.hookSpecificOutput.additionalContext as string);
+  };
+  for (const context of ask(holder.repo)) assert.match(context, /^How to read here:[^\n]*$/);
+  assert.equal(stats(holder.repo).length, 0);
+  for (const context of ask(fresh.repo)) assert.match(context, /ledger\.ts/);
+  holder.git("add", "ledger.ts");
+  holder.git("commit", "-qm", "Own code");
+  ask(holder.repo);
+  assert.equal(stats(holder.repo).length, 2);
+});
+
 test("sessions: a request counts once however often it is written, copied or read again, and no words of a session are kept", () => {
   const folder = mkdtempSync(join(base, "transcripts-")), copy = mkdtempSync(join(base, "copied-"));
   const file = join(folder, "agent-a1.jsonl"), at = (s: number) => new Date(Date.UTC(2026, 11, 23, 10, 0, s)).toISOString();
@@ -608,6 +629,36 @@ test("sessions: a request counts once however often it is written, copied or rea
   collect(transcripts(folder));
   assert.equal(loads().find(l => l.cause === "output of search")!.tokens, 200);
   assert.deepEqual(trail("a1").map(t => t.value), ["reserveBudget", "src/budget.ts", "src/plan.ts"]);
+  // An address can hold a password or a key anywhere. A key can have few digits, or be longer than any name.
+  const risky = [
+    "curl https://me:PRIVATEPASS@host.example/data.json -o src/out.json",
+    "curl 'postgres://me:PRIVATE/PASS@host.example/dump.sql?key=PRIVATE&next=PRIVATE.json'",
+    "curl me:PRIVATEPASS@host.example/data.json",
+    "rg 'https://host.example/PRIVATE_PATH' src/web.ts",
+    "rg https://host.example/PRIVATE_PATH src/web.ts",
+    "rg ghp_PRIVATEabcdefghijklmnopqrstuvwxyzABC src/web.ts",
+    "rg " + "PRIVATE".repeat(8) + " src/web.ts",
+    "cat ghp_PRIVATEabcdefghijklmnopqrstuvwxyzABC.json",
+    "rg 'https?://host.example/PRIVATE_PATH' src/web.ts",
+    "curl \"https://me:pa'PRIVATEPASS@host.example/data.json\"",
+    "cat sk-ant-api03-PRIVATE-abcdefghijk.json xoxb-1234567890-PRIVATE.json",
+    "rg AIzaSyA_PRIVATE1_abcdefghijk src/web.ts",
+    "curl \"https://me:pa'PRIVATEPASS/x.json@host.example\"",
+    "rg \"https://me:pa'PRIVATEPASS@host.example/\"",
+    "rg \"me:pa'PRIVATEPASS@host.example\"",
+    "curl me:PRIVATEPASS@internal/data.json",
+    "rg hf_" + "PRIVATE".repeat(5).slice(1) + " src/web.ts",
+    "scp me:PRIVATEPASS@10.0.0.5/data.json .",
+    "git show HEAD:src/kept.ts | rg 'ghp_|applyTax'",
+    "git show HEAD:packages/@app/ui.ts",
+    "cat node_modules/.pnpm/react@18.2.0/index.js npm_configurationHelper.ts src/icon@dark.css/a.css",
+  ];
+  const patterns = ["https://me:pa'PRIVATEPASS@host.example/", "me:PRIVATEPASS@host\\.example", "https:\\/\\/host.example\\/PRIVATE_PATH", "(https|http)://host.example/PRIVATE_PATH", "http://|https://|openSocket", "role:admin|@Injectable|UserService"];
+  writeFileSync(join(folder, "agent-a3.jsonl"), [...risky.map((command, n) => bash("risky" + n, command)),
+    ...patterns.map((pattern, n) => ({type: "tool_use", id: "risky-grep" + n, name: "Grep", input: {pattern}}))].map((call, n) => use(call.id, n, 1, [call])).join(""));
+  collect(transcripts(folder));
+  assert.deepEqual(trail("a3").map(t => t.value), ["src/out.json", ...Array(7).fill("src/web.ts"), "ghp_", "applyTax", "src/kept.ts",
+    "packages/@app/ui.ts", "node_modules/.pnpm/react@18.2.0/index.js", "npm_configurationHelper.ts", "src/icon@dark.css/a.css", "https", "openSocket", "role", "admin", "Injectable", "UserService"]);
   const kept = readdirSync(directory("sessions")).map(name => readFileSync(join(directory("sessions"), name), "latin1")).join("");
   for (const secret of ["PRIVATE", "9f8e7d6c", "PASSWORD"]) assert.ok(!kept.includes(secret), secret);
 });
